@@ -17,6 +17,13 @@ from urllib.parse import urlparse
 
 STATIC_DIR = Path(__file__).resolve().parent
 
+ICON_CONTENT_TYPES = {
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+}
+
 
 def _parse_json_field(value: Any, default: Any) -> Any:
     if value is None or value == "":
@@ -226,14 +233,34 @@ def make_handler(repo_path: Path) -> type[BaseHTTPRequestHandler]:
                 "/app.js": ("app.js", "application/javascript; charset=utf-8"),
             }
             target = file_map.get(parsed.path)
-            if target is None:
+            if target is not None:
+                filename, ctype = target
+                file_path = STATIC_DIR / filename
+                if not file_path.exists():
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Missing {filename}"})
+                    return
+                self._send_bytes(HTTPStatus.OK, ctype, file_path.read_bytes())
+                return
+
+            if parsed.path.startswith("/icons/"):
+                self._serve_icon(parsed.path)
+                return
+
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+        def _serve_icon(self, url_path: str) -> None:
+            """Serve /icons/** from the icons directory, refusing path traversal."""
+            rel = url_path[len("/icons/") :]
+            icons_root = (STATIC_DIR / "icons").resolve()
+            try:
+                file_path = (icons_root / rel).resolve()
+            except (OSError, ValueError):
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
                 return
-            filename, ctype = target
-            file_path = STATIC_DIR / filename
-            if not file_path.exists():
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Missing {filename}"})
+            if icons_root not in file_path.parents or not file_path.is_file():
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
                 return
+            ctype = ICON_CONTENT_TYPES.get(file_path.suffix.lower(), "application/octet-stream")
             self._send_bytes(HTTPStatus.OK, ctype, file_path.read_bytes())
 
     return ConcordDashboardHandler

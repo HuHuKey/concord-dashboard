@@ -437,6 +437,41 @@ html, body {
 .pill-qoder { background: var(--qoder-soft); color: var(--qoder); border-color: #fed7aa; }
 .pill-other { background: var(--idle-soft); color: var(--ink); border-color: var(--border); }
 
+/* ---- Agent 图标（lobe-icons，MIT）----
+   统一用 mask-image 上色：SVG 只当形状，颜色由 currentColor 决定，
+   因此图标天然跟随 pill / 卡片 / 深色主题的前景色，无需准备两套图。 */
+.agent-icon {
+  display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background-color: currentColor;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+}
+
+.agent-icon-lg {
+  width: 16px;
+  height: 16px;
+}
+
+/* 任务表等纯文本场景：图标作为行内前缀，跟随后面的文字颜色 */
+td .agent-icon {
+  vertical-align: -2px;
+  margin-right: 5px;
+  color: var(--muted);
+}
+
+.icon-codex { -webkit-mask-image: url(/icons/lobe/codex.svg); mask-image: url(/icons/lobe/codex.svg); }
+.icon-deepseek { -webkit-mask-image: url(/icons/lobe/deepseek.svg); mask-image: url(/icons/lobe/deepseek.svg); }
+.icon-antigravity { -webkit-mask-image: url(/icons/lobe/antigravity.svg); mask-image: url(/icons/lobe/antigravity.svg); }
+.icon-codebuddy { -webkit-mask-image: url(/icons/lobe/codebuddy.svg); mask-image: url(/icons/lobe/codebuddy.svg); }
+.icon-qoder { -webkit-mask-image: url(/icons/lobe/qoder.svg); mask-image: url(/icons/lobe/qoder.svg); }
+
 .msg-meta {
   display: inline-flex;
   align-items: center;

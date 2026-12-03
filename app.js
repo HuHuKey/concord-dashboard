@@ -99,6 +99,36 @@
     return agentId.length > 26 ? `${agentId.slice(0, 24)}…` : agentId;
   }
 
+  // 品牌图标（lobe-icons，MIT）。只返回 CSS class，颜色由 currentColor 决定，
+  // 因此图标会自动跟随所在 pill / 卡片的主题色。未知 agent 返回空串。
+  const ICON_BY_PREFIX = {
+    "codex:": "icon-codex",
+    "antigravity:": "icon-antigravity",
+    "deepseek:": "icon-deepseek",
+    "codebuddy:": "icon-codebuddy",
+    "qoder:": "icon-qoder",
+  };
+
+  function agentIconClass(agentId) {
+    if (!agentId) return "";
+    for (const [prefix, cls] of Object.entries(ICON_BY_PREFIX)) {
+      if (agentId.startsWith(prefix)) return cls;
+    }
+    return "";
+  }
+
+  function agentIconHtml(agentId, extraClass = "") {
+    const cls = agentIconClass(agentId);
+    if (!cls) return "";
+    return `<span class="agent-icon ${cls}${extraClass ? ` ${extraClass}` : ""}" aria-hidden="true"></span>`;
+  }
+
+  // SVG 拓扑图里不能用 mask-image，改用 <image href> 直接引同一份 SVG 文件。
+  function agentIconSlug(agentId) {
+    const cls = agentIconClass(agentId);
+    return cls ? cls.replace(/^icon-/, "") : "";
+  }
+
   function badgeClass(status) {
     const known = new Set([
       "active", "in_progress", "complete", "completed", "handoff",
@@ -187,6 +217,7 @@
             <div class="agent-top">
               <span class="agent-id-wrap">
                 <span class="dot ${dotClass}" title="${a.reachable ? "可实时唤醒" : "离线/待机"}"></span>
+                ${agentIconHtml(a.agent_id, "agent-icon-lg")}
                 <span class="agent-id mono">${esc(a.agent_id)}</span>
               </span>
               <span class="mono hint">${esc(fmtAge(a.heartbeat_age_seconds))}</span>
@@ -303,7 +334,8 @@
       const info = agentMap.get(id);
       const live = info?.reachable || info?.liveness === "live";
       const label = shortAgent(id);
-      const boxW = Math.max(130, Math.min(210, label.length * 7.4 + 28));
+      const iconSlug = agentIconSlug(id);
+      const boxW = Math.max(130, Math.min(230, label.length * 7.4 + 44));
       const selected = state.selectedAgent === id ? "selected" : "";
       const color = agentColor(id);
 
@@ -311,7 +343,12 @@
         <g class="graph-node ${selected}" data-agent="${esc(id)}" transform="translate(${(x - boxW / 2).toFixed(1)}, ${(y - 16).toFixed(1)})">
           <rect width="${boxW}" height="32" rx="6" fill="#ffffff" stroke="${selected ? "#1f5eff" : "#c9c5b8"}" stroke-width="${selected ? 2 : 1.2}" />
           <circle cx="13" cy="16" r="4.5" fill="${live ? "#15803d" : color}" />
-          <text x="24" y="20" font-size="11.5" font-family="ui-monospace, monospace" font-weight="600" fill="#17191e">${esc(label)}</text>
+          ${
+            iconSlug
+              ? `<image href="/icons/lobe/${iconSlug}.svg" x="22" y="10" width="12" height="12" />`
+              : ""
+          }
+          <text x="${iconSlug ? 39 : 24}" y="20" font-size="11.5" font-family="ui-monospace, monospace" font-weight="600" fill="#17191e">${esc(label)}</text>
         </g>
       `;
     });
@@ -385,9 +422,9 @@
           <article class="msg-card">
             <div class="msg-card-head">
               <div class="msg-route">
-                <span class="agent-pill mono ${agentClass(m.sender_agent_id)}">${esc(m.sender_agent_id)}</span>
+                <span class="agent-pill mono ${agentClass(m.sender_agent_id)}">${agentIconHtml(m.sender_agent_id)}${esc(m.sender_agent_id)}</span>
                 <span class="hint">→</span>
-                <span class="agent-pill mono ${agentClass(m.recipient_agent_id)}">${esc(m.recipient_agent_id)}</span>
+                <span class="agent-pill mono ${agentClass(m.recipient_agent_id)}">${agentIconHtml(m.recipient_agent_id)}${esc(m.recipient_agent_id)}</span>
                 ${
                   m.task_id
                     ? `<button type="button" class="task-link mono" data-jump-task="${esc(m.task_id)}">${esc(m.task_id)}</button>`
@@ -544,7 +581,7 @@
                   <td><span class="badge ${badgeClass(t.status)}">${esc(t.status)}</span></td>
                   <td class="mono">${esc(t.task_id)} <span class="hint">v${esc(t.version)}</span></td>
                   <td>${esc(t.title)}</td>
-                  <td class="mono">${esc(owner)}</td>
+                  <td class="mono">${agentIconHtml(owner)}${esc(owner)}</td>
                   <td class="mono">${esc(t.branch || "—")}</td>
                   <td class="mono">${esc(fmtTime(t.updated_at))}</td>
                 </tr>
