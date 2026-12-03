@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Concord Dashboard</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <span class="brand">Concord</span>
+      <span class="repo-name" id="repo-name">Loading…</span>
+      <span class="repo-path mono" id="repo-path"></span>
+    </div>
+    <div class="topbar-right">
+      <input
+        id="filter-input"
+        class="filter-input"
+        type="search"
+        placeholder="筛选 Agent / 任务 / 分支 / 消息…"
+        aria-label="筛选"
+      >
+      <button id="clear-agent-btn" class="btn btn-ghost hidden" type="button">清除筛选</button>
+      <button id="toggle-live-btn" class="btn btn-live" type="button" aria-pressed="true">
+        <span class="dot dot-live"></span>
+        <span id="live-label">自动刷新 3s</span>
+      </button>
+      <button id="refresh-btn" class="btn" type="button">刷新</button>
+      <span class="updated-at mono" id="updated-at">--:--:--</span>
+    </div>
+  </header>
+
+  <div id="error-banner" class="error-banner hidden" role="alert"></div>
+
+  <main class="workspace">
+    <aside class="sidebar">
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Agents</h2>
+          <span class="count mono" id="agents-count">0</span>
+        </div>
+        <div id="agents-list" class="agents-list"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Alerts</h2>
+          <span class="count mono" id="alerts-count">0</span>
+        </div>
+        <div id="alerts-list" class="alerts-list"></div>
+      </section>
+    </aside>
+
+    <section class="stage">
+      <div class="kpi-strip" id="kpi-strip"></div>
+
+      <nav class="tabs" role="tablist" aria-label="视图切换">
+        <button class="tab active" data-tab="interactions" role="tab" aria-selected="true" type="button">
+          Agent 交互 <span class="tab-count mono" id="tab-messages-count">0</span>
+        </button>
+        <button class="tab" data-tab="timeline" role="tab" aria-selected="false" type="button">
+          活动流 <span class="tab-count mono" id="tab-events-count">0</span>
+        </button>
+        <button class="tab" data-tab="tasks" role="tab" aria-selected="false" type="button">
+          任务与交接 <span class="tab-count mono" id="tab-tasks-count">0</span>
+        </button>
+      </nav>
+
+      <div id="view-interactions" class="tab-panel active">
+        <div class="panel">
+          <div class="panel-head">
+            <h2>协作交互拓扑</h2>
+            <div class="head-actions">
+              <span class="hint" id="graph-hint">点击节点或连线可过滤下方对话</span>
+              <button id="clear-pair-btn" class="btn btn-sm btn-ghost hidden" type="button">显示全部对话</button>
+            </div>
+          </div>
+          <div id="interaction-graph" class="graph-wrap"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>跨端消息线程</h2>
+            <span class="hint" id="thread-subtitle">按时间倒序 · 自动关联回复引用</span>
+          </div>
+          <div id="messages-list" class="thread-list"></div>
+        </div>
+      </div>
+
+      <div id="view-timeline" class="tab-panel">
+        <div class="panel">
+          <div class="panel-head">
+            <h2>实时活动流</h2>
+            <div class="filter-pills" id="activity-filters">
+              <button type="button" class="pill active" data-kind="all">全部</button>
+              <button type="button" class="pill" data-kind="claim">认领</button>
+              <button type="button" class="pill" data-kind="handoff">交接 / 审查</button>
+              <button type="button" class="pill" data-kind="update">进度更新</button>
+            </div>
+          </div>
+          <div id="timeline-list" class="activity-stream"></div>
+        </div>
+      </div>
+
+      <div id="view-tasks" class="tab-panel">
+        <div class="panel tasks-panel">
+          <div class="panel-head">
+            <h2>Tasks</h2>
+            <span class="hint">点击任务查看 Handoff、变更文件、测试与风险详情</span>
+          </div>
+          <div id="tasks-table-wrap" class="table-wrap"></div>
+        </div>
+
+        <div class="panel detail-panel">
+          <div class="panel-head">
+            <h2 id="detail-title">Task Context</h2>
+            <span class="mono hint" id="detail-subtitle">请选择上方任务</span>
+          </div>
+          <div id="task-detail" class="task-detail"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
