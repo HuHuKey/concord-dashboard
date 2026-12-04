@@ -604,6 +604,24 @@ html, body {
   transform: rotate(90deg);
 }
 
+/* 折叠态：分组标题收成一条极细分割线 */
+.sidebar.is-collapsed .agent-group-head {
+  height: 1px;
+  padding: 0;
+  margin: 8px 10px;
+  font-size: 0;
+  gap: 0;
+  background: rgba(15, 23, 42, 0.08);
+}
+
+.sidebar.is-collapsed .agent-group:first-child .agent-group-head {
+  margin-top: 2px;
+}
+
+.sidebar.is-collapsed .agent-group + .agent-group {
+  margin-top: 4px;
+}
+
 /* ---- 聊天式卡片 ---- */
 .agents-list {
   display: flex;
