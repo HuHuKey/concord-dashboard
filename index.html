@@ -104,7 +104,20 @@
           <div class="panel-head">
             <h2>协作交互拓扑</h2>
             <div class="head-actions">
-              <span class="hint" id="graph-hint">点击节点或连线可过滤下方对话</span>
+              <div class="graph-controls" id="graph-controls">
+                <span class="graph-control-label">窗口</span>
+                <div class="seg" id="graph-window-seg">
+                  <button type="button" data-window="1h">1h</button>
+                  <button type="button" data-window="24h" class="active">24h</button>
+                  <button type="button" data-window="7d">7d</button>
+                  <button type="button" data-window="all">全部</button>
+                </div>
+                <span class="graph-control-label">深度</span>
+                <div class="seg" id="graph-hop-seg">
+                  <button type="button" data-hop="1" class="active">1 跳</button>
+                  <button type="button" data-hop="2">2 跳</button>
+                </div>
+              </div>
               <button id="clear-pair-btn" class="btn btn-sm btn-ghost hidden" type="button">显示全部对话</button>
             </div>
           </div>
@@ -114,7 +127,13 @@
         <div class="panel">
           <div class="panel-head">
             <h2>跨端消息线程</h2>
-            <span class="hint" id="thread-subtitle">按时间倒序 · 自动关联回复引用</span>
+            <span class="hint" id="thread-subtitle">按时间正序 · 自动关联回复引用</span>
+            <div class="thread-sort">
+              <div class="seg" id="thread-order-seg">
+                <button type="button" data-order="asc" class="active">旧 → 新</button>
+                <button type="button" data-order="desc">新 → 旧</button>
+              </div>
+            </div>
           </div>
           <div id="messages-list" class="thread-list"></div>
         </div>

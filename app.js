@@ -12,6 +12,9 @@
     timer: null,
     sidebarCollapsed: false,
     hoveredAgent: null,
+    graphWindow: "24h",
+    graphHop: 1,
+    threadOrder: "asc",
   };
 
   const els = {
@@ -34,7 +37,6 @@
     tabMessagesCount: document.getElementById("tab-messages-count"),
     tabEventsCount: document.getElementById("tab-events-count"),
     interactionGraph: document.getElementById("interaction-graph"),
-    graphHint: document.getElementById("graph-hint"),
     threadSubtitle: document.getElementById("thread-subtitle"),
     messagesList: document.getElementById("messages-list"),
     timelineList: document.getElementById("timeline-list"),
@@ -192,7 +194,7 @@
         <span class="kpi-value">${tasks.length}</span>
         <span class="kpi-sub">${activeTasks} 进行中 · ${reviewReady} 待审查/交接</span>
       </button>
-      <button type="button" class="kpi-card" data-jump="tasks">
+      <button type="button" class="kpi-card ${overlaps ? "is-alerting" : ""}" data-jump="tasks">
         <span class="kpi-label">范围重叠告警</span>
         <span class="kpi-value" style="color:${overlaps ? "var(--warn)" : "var(--ok)"}">${overlaps}</span>
         <span class="kpi-sub">${overlaps ? "存在同文件并发认领" : "当前无文件冲突"}</span>
@@ -525,107 +527,273 @@
     els.alertsList.innerHTML = items.join("");
   }
 
-  function renderInteractionGraph(messages, agents) {
-    const pairCounts = new Map();
-    const participants = new Set();
+  // ===== 协作交互拓扑：以选中 Agent 为中心的局部子图（Ego Graph）=====
+
+  const GRAPH_WINDOW_MS = { "1h": 3.6e6, "24h": 8.64e7, "7d": 6.048e8, all: null };
+  const GRAPH_MAX_PER_LAYER = 8;
+
+  function graphWindowMs() {
+    return GRAPH_WINDOW_MS[state.graphWindow] ?? null;
+  }
+
+  function egoNeighbors(messages, center, windowMs) {
+    const now = Date.now();
+    const neighbors = new Map();
     for (const m of messages) {
-      participants.add(m.sender_agent_id);
-      participants.add(m.recipient_agent_id);
-      const key = `${m.sender_agent_id}→${m.recipient_agent_id}`;
-      pairCounts.set(key, (pairCounts.get(key) || 0) + 1);
+      if (!m.created_at) continue;
+      if (windowMs != null) {
+        const ts = new Date(m.created_at).getTime();
+        if (Number.isNaN(ts) || now - ts > windowMs) continue;
+      }
+      const s = m.sender_agent_id;
+      const r = m.recipient_agent_id;
+      if (s === center && r && r !== center) {
+        const ts = new Date(m.created_at).getTime();
+        neighbors.set(r, Math.max(neighbors.get(r) ?? 0, ts));
+      } else if (r === center && s && s !== center) {
+        const ts = new Date(m.created_at).getTime();
+        neighbors.set(s, Math.max(neighbors.get(s) ?? 0, ts));
+      }
+    }
+    return neighbors;
+  }
+
+  function computeEgoGraph(messages, center) {
+    const windowMs = graphWindowMs();
+    const now = Date.now();
+    const inWindow = (m) => {
+      if (!m.created_at) return false;
+      if (windowMs != null) {
+        const ts = new Date(m.created_at).getTime();
+        if (Number.isNaN(ts) || now - ts > windowMs) return false;
+      }
+      return true;
+    };
+    const msgs = (messages || []).filter(inWindow);
+
+    const n1 = egoNeighbors(msgs, center, windowMs);
+    const hop1All = [...n1.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id);
+    const hop1 = hop1All.slice(0, GRAPH_MAX_PER_LAYER);
+    const truncated = Math.max(0, hop1All.length - hop1.length);
+
+    const nodes = [center, ...hop1];
+    const hop2 = [];
+    if (state.graphHop >= 2) {
+      const seen = new Set([center, ...hop1]);
+      const cand = [];
+      for (const h of hop1) {
+        for (const [id, ts] of egoNeighbors(msgs, h, windowMs)) {
+          if (seen.has(id)) continue;
+          cand.push([id, ts]);
+        }
+      }
+      cand.sort((a, b) => b[1] - a[1]);
+      for (const [id] of cand.slice(0, GRAPH_MAX_PER_LAYER)) {
+        seen.add(id);
+        hop2.push(id);
+        nodes.push(id);
+      }
     }
 
-    const nodes = Array.from(participants);
-    if (!nodes.length) {
-      els.interactionGraph.innerHTML = '<div class="empty">暂无 Agent 间消息交互，发一条消息后这里会自动生成拓扑图。</div>';
+    const edges = new Map();
+    for (const m of msgs) {
+      const a = m.sender_agent_id;
+      const b = m.recipient_agent_id;
+      if (!a || !b || a === b) continue;
+      if (!nodes.includes(a) || !nodes.includes(b)) continue;
+      const [p1, p2] = [a, b].sort();
+      const key = `${p1}⇄${p2}`;
+      const ts = new Date(m.created_at).getTime();
+      const e = edges.get(key) || { pair: key, a: p1, b: p2, count: 0, lastTs: 0 };
+      e.count += 1;
+      e.lastTs = Math.max(e.lastTs, ts);
+      edges.set(key, e);
+    }
+
+    return { nodes, hop1, hop2, edges: [...edges.values()], truncated, windowMs };
+  }
+
+  function renderGraphGuide(agents, messages) {
+    const recent = new Map();
+    for (const m of messages) {
+      for (const id of [m.sender_agent_id, m.recipient_agent_id]) {
+        if (!id) continue;
+        const ts = new Date(m.created_at || 0).getTime() || 0;
+        recent.set(id, Math.max(recent.get(id) ?? 0, ts));
+      }
+    }
+    const top = [...recent.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+    const agentMap = new Map((agents || []).map((a) => [a.agent_id, a]));
+
+    els.interactionGraph.innerHTML = `
+      <div class="graph-guide">
+        <div class="graph-guide-text">
+          <div class="graph-guide-title">尚未选择 Agent</div>
+          <div class="graph-guide-hint">请在左侧选择一个 Agent，查看以它为中心的局部协作拓扑</div>
+        </div>
+        ${
+          top.length
+            ? `<div class="graph-guide-chips">${top
+                .map(([id]) => {
+                  const info = agentMap.get(id);
+                  const online = info ? isOnline(info) : false;
+                  return `<button type="button" class="graph-guide-chip" data-agent="${esc(id)}">
+                    ${agentIconHtml(id)}
+                    <span class="dot ${online ? "is-online" : ""}"></span>
+                    <span>${esc(agentShortName(id))}</span>
+                  </button>`;
+                })
+                .join("")}</div>`
+            : ""
+        }
+      </div>
+    `;
+
+    els.interactionGraph.querySelectorAll(".graph-guide-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.selectedAgent = btn.getAttribute("data-agent");
+        state.selectedPair = null;
+        render();
+      });
+    });
+  }
+
+  function renderInteractionGraph(messages, agents) {
+    const center = state.selectedAgent;
+    if (!center) {
+      renderGraphGuide(agents, messages);
       return;
     }
 
+    const ego = computeEgoGraph(messages, center);
     const agentMap = new Map((agents || []).map((a) => [a.agent_id, a]));
-    const width = 760;
-    const height = Math.max(190, 90 + nodes.length * 42);
-    const cx = width / 2;
-    const cy = height / 2;
-    const rx = Math.min(260, width * 0.34);
-    const ry = Math.max(55, height * 0.34);
 
-    const pos = new Map();
-    nodes.forEach((id, idx) => {
-      const angle = (2 * Math.PI * idx) / nodes.length - Math.PI / 2;
-      const x = nodes.length === 1 ? cx : cx + rx * Math.cos(angle);
-      const y = nodes.length === 1 ? cy : cy + ry * Math.sin(angle);
-      pos.set(id, { x, y });
-    });
-
-    const edgesSvg = [];
-    for (const [key, count] of pairCounts.entries()) {
-      const [from, to] = key.split("→");
-      const p1 = pos.get(from);
-      const p2 = pos.get(to);
-      if (!p1 || !p2) continue;
-      const dx = p2.x - p1.x;
-      const dy = p2.y - p1.y;
-      const len = Math.hypot(dx, dy) || 1;
-      const nx = -dy / len;
-      const ny = dx / len;
-      const curveOffset = pairCounts.has(`${to}→${from}`) ? 26 : 12;
-      const mx = (p1.x + p2.x) / 2 + nx * curveOffset;
-      const my = (p1.y + p2.y) / 2 + ny * curveOffset;
-      const isSelected = state.selectedPair === key;
-      const dimmed = state.selectedPair && !isSelected ? 0.25 : 0.85;
-      const strokeW = Math.min(3.5, 1.3 + count * 0.35);
-
-      edgesSvg.push(`
-        <g class="graph-edge ${isSelected ? "selected" : ""}" data-pair="${esc(key)}" style="opacity:${dimmed}">
-          <path d="M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}"
-            fill="none" stroke="${isSelected ? "#1f5eff" : "#8c93a3"}" stroke-width="${strokeW}" marker-end="url(#arrow)" />
-          <circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="10" fill="#ffffff" stroke="#d4d1c7" />
-          <text x="${mx.toFixed(1)}" y="${(my + 3.5).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="600" fill="#17191e">${count}</text>
-        </g>
-      `);
+    if (ego.hop1.length === 0) {
+      els.interactionGraph.innerHTML =
+        '<div class="graph-empty">该 Agent 在当前时间窗口内暂无跨端交互，试试切换到「全部」窗口。</div>';
+      return;
     }
 
-    const nodesSvg = nodes.map((id) => {
-      const { x, y } = pos.get(id);
-      const info = agentMap.get(id);
-      const live = info?.reachable || info?.liveness === "live";
-      const label = shortAgent(id);
-      const iconSlug = agentIconSlug(id);
-      const boxW = Math.max(130, Math.min(230, label.length * 7.4 + 44));
-      const selected = state.selectedAgent === id ? "selected" : "";
-      const color = agentColor(id);
+    const width = 760;
+    const r1 = 150;
+    const r2 = 268;
+    // 高度随跳数收缩：1 跳只用内环，2 跳才需要外环空间；
+    // 单邻居水平排布时画布压到最小，避免大片空白
+    const ringMax = state.graphHop >= 2 ? r2 : r1;
+    const height =
+      ego.hop1.length === 1 && state.graphHop === 1
+        ? 170
+        : Math.max(400, Math.round(ringMax * 2 + 130));
+    const cx = width / 2;
+    const cy = height / 2;
+    const pos = new Map();
+    pos.set(center, { x: cx, y: cy, hop: 0 });
 
-      return `
-        <g class="graph-node ${selected}" data-agent="${esc(id)}" transform="translate(${(x - boxW / 2).toFixed(1)}, ${(y - 16).toFixed(1)})">
-          <rect width="${boxW}" height="32" rx="6" fill="#ffffff" stroke="${selected ? "#1f5eff" : "#c9c5b8"}" stroke-width="${selected ? 2 : 1.2}" />
-          <circle cx="13" cy="16" r="4.5" fill="${live ? "#15803d" : color}" />
-          ${
-            iconSlug
-              ? `<image href="/icons/lobe/${iconSlug}-color.svg" x="22" y="10" width="12" height="12" />`
-              : ""
-          }
-          <text x="${iconSlug ? 39 : 24}" y="20" font-size="11.5" font-family="ui-monospace, monospace" font-weight="600" fill="#17191e">${esc(label)}</text>
-        </g>
-      `;
-    });
+    // 单邻居时水平排列更自然；多邻居用径向环
+    if (ego.hop1.length === 1) {
+      const span = Math.min(240, r1);
+      pos.set(ego.hop1[0], { x: cx + span, y: cy, hop: 1 });
+      ego.hop2.forEach((id, i) => {
+        const angle = (2 * Math.PI * i) / Math.max(1, ego.hop2.length) - Math.PI / 2 + Math.PI / Math.max(1, ego.hop2.length);
+        pos.set(id, { x: cx + span + 130 * Math.cos(angle), y: cy + 130 * Math.sin(angle), hop: 2 });
+      });
+    } else {
+      ego.hop1.forEach((id, i) => {
+        const angle = (2 * Math.PI * i) / ego.hop1.length - Math.PI / 2;
+        pos.set(id, { x: cx + r1 * Math.cos(angle), y: cy + r1 * Math.sin(angle), hop: 1 });
+      });
+      ego.hop2.forEach((id, i) => {
+        const angle = (2 * Math.PI * i) / Math.max(1, ego.hop2.length) - Math.PI / 2 + Math.PI / Math.max(1, ego.hop2.length);
+        pos.set(id, { x: cx + r2 * Math.cos(angle), y: cy + r2 * Math.sin(angle), hop: 2 });
+      });
+    }
+
+    const edgeSvg = ego.edges
+      .map((e) => {
+        const p1 = pos.get(e.a);
+        const p2 = pos.get(e.b);
+        if (!p1 || !p2) return "";
+        const isSelfPair = state.selectedPair === e.pair;
+        const dimmed = state.selectedPair && !isSelfPair ? 0.3 : 1;
+        const mx = (p1.x + p2.x) / 2;
+        const my = (p1.y + p2.y) / 2;
+        const cxm = (mx + cx) / 2;
+        const cym = (my + cy) / 2;
+        const ctrlX = mx + (cxm - mx) * 0.18;
+        const ctrlY = my + (cym - my) * 0.18;
+        const pillW = e.count >= 10 ? 26 : 18;
+        return `
+          <g class="graph-edge ${isSelfPair ? "selected" : ""}" data-pair="${esc(e.pair)}" style="opacity:${dimmed}">
+            <path d="M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} Q ${ctrlX.toFixed(1)} ${ctrlY.toFixed(1)} ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}"
+              fill="none" stroke="${isSelfPair ? "var(--accent)" : "#94a3b8"}" stroke-width="1.5" marker-end="url(#graph-arrow)" />
+            <g class="graph-edge-count">
+              <rect x="${(mx - pillW / 2).toFixed(1)}" y="${(my - 8).toFixed(1)}" width="${pillW}" height="16" rx="8" fill="#ffffff" stroke="rgba(15,23,42,0.1)" />
+              <text x="${mx.toFixed(1)}" y="${(my + 4).toFixed(1)}" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" font-weight="600" fill="#0f172a">${e.count}</text>
+            </g>
+          </g>
+        `;
+      })
+      .join("");
+
+    const nodeSvg = ego.nodes
+      .map((id) => {
+        const { x, y, hop } = pos.get(id);
+        const info = agentMap.get(id);
+        const live = info ? isOnline(info) : false;
+        const isCenter = id === center;
+        const label = agentShortName(id);
+        const iconSlug = agentIconSlug(id);
+        const nameW = label.length * 7.2 + 14;
+        const boxW = Math.max(118, Math.min(220, 38 + nameW));
+        const cls = [
+          "graph-node",
+          isCenter ? "is-center" : "",
+          hop === 2 ? "is-hop2" : "",
+          state.selectedPair && !isCenter ? "is-dim" : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+
+        return `
+          <g class="${cls}" data-agent="${esc(id)}" transform="translate(${(x - boxW / 2).toFixed(1)}, ${(y - 19).toFixed(1)})">
+            <rect width="${boxW}" height="38" rx="10" fill="#ffffff" stroke="${isCenter ? "#3b82f6" : "rgba(15,23,42,0.1)"}" stroke-width="${isCenter ? 2 : 1}" />
+            <circle cx="15" cy="19" r="4" fill="${live ? "var(--status-online)" : "var(--status-offline)"}" />
+            ${iconSlug ? `<image href="/icons/lobe/${iconSlug}-color.svg" x="24" y="10" width="18" height="18" />` : ""}
+            <text x="46" y="24" font-family="var(--font-sans)" font-size="12" font-weight="600" fill="#0f172a">${esc(label)}</text>
+            ${isCenter ? `<text x="${boxW / 2}" y="${38 + 12}" text-anchor="middle" font-family="var(--font-sans)" font-size="10.5" font-weight="600" fill="#3b82f6">中心</text>` : ""}
+          </g>
+        `;
+      })
+      .join("");
 
     els.interactionGraph.innerHTML = `
-      <svg class="graph-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="Agent 交互拓扑图">
+      <svg class="graph-svg" style="--graph-render-w:${width}px" viewBox="0 0 ${width} ${height}" role="img" aria-label="以 ${esc(agentShortName(center))} 为中心的协作拓扑">
         <defs>
-          <marker id="arrow" viewBox="0 0 10 10" refX="22" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-            <path d="M 0 1 L 10 5 L 0 9 z" fill="#606673" />
+          <marker id="graph-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8" />
           </marker>
         </defs>
-        ${edgesSvg.join("")}
-        ${nodesSvg.join("")}
+        ${edgeSvg}
+        ${nodeSvg}
       </svg>
+      ${
+        ego.truncated
+          ? `<div class="graph-truncated">同层邻居 ${ego.truncated} 个已按最近交互时间截断，仅展示 Top ${GRAPH_MAX_PER_LAYER}</div>`
+          : ""
+      }
     `;
 
     els.interactionGraph.querySelectorAll(".graph-node").forEach((el) => {
       el.addEventListener("click", () => {
         const id = el.getAttribute("data-agent");
-        state.selectedAgent = state.selectedAgent === id ? null : id;
-        state.selectedPair = null;
+        if (id === center) {
+          state.selectedAgent = null;
+          state.selectedPair = null;
+        } else {
+          const [p1, p2] = [center, id].sort();
+          const pair = `${p1}⇄${p2}`;
+          state.selectedPair = state.selectedPair === pair ? null : pair;
+        }
         render();
       });
     });
@@ -634,7 +802,6 @@
       el.addEventListener("click", () => {
         const pair = el.getAttribute("data-pair");
         state.selectedPair = state.selectedPair === pair ? null : pair;
-        state.selectedAgent = null;
         render();
       });
     });
@@ -644,11 +811,15 @@
     renderInteractionGraph(messages, agents);
 
     const msgById = new Map(messages.map((m) => [m.message_id, m]));
+    const pairEnds = state.selectedPair ? state.selectedPair.split("⇄") : null;
     const filtered = messages.filter((m) => {
-      if (state.selectedPair) {
-        if (`${m.sender_agent_id}→${m.recipient_agent_id}` !== state.selectedPair) return false;
-      }
-      if (state.selectedAgent) {
+      if (state.selectedPair && pairEnds.length === 2) {
+        const [p1, p2] = pairEnds;
+        const both =
+          (m.sender_agent_id === p1 && m.recipient_agent_id === p2) ||
+          (m.sender_agent_id === p2 && m.recipient_agent_id === p1);
+        if (!both) return false;
+      } else if (state.selectedAgent) {
         if (m.sender_agent_id !== state.selectedAgent && m.recipient_agent_id !== state.selectedAgent) {
           return false;
         }
@@ -656,62 +827,43 @@
       return matchesFilter(m);
     });
 
+    const ordered = [...filtered].sort((a, b) => {
+      const ta = new Date(a.created_at || 0).getTime();
+      const tb = new Date(b.created_at || 0).getTime();
+      return state.threadOrder === "desc" ? tb - ta : ta - tb;
+    });
+
     els.tabMessagesCount.textContent = String(filtered.length);
     els.clearPairBtn.classList.toggle("hidden", !state.selectedPair);
     els.threadSubtitle.textContent = state.selectedPair
-      ? `正在查看 ${state.selectedPair} 的消息`
+      ? `正在查看 ${state.selectedPair.split("⇄").join(" ⇄ ")} 的 1v1 对话`
       : state.selectedAgent
       ? `正在查看与 ${state.selectedAgent} 相关的消息`
-      : "按时间倒序 · 自动关联回复引用";
+      : "按时间正序 · 自动关联回复引用";
 
-    if (!filtered.length) {
+    if (!ordered.length) {
       els.messagesList.innerHTML = '<div class="empty">暂无符合条件的消息记录</div>';
       return;
     }
 
-    els.messagesList.innerHTML = filtered
-      .map((m) => {
-        const parent = m.reply_to_message_id ? msgById.get(m.reply_to_message_id) : null;
-        const isLong = (m.content || "").length > 260 || (m.content || "").split("\n").length > 5;
-        const expanded = state.expandedMsgs.has(m.message_id);
-        return `
-          <article class="msg-card">
-            <div class="msg-card-head">
-              <div class="msg-route">
-                <span class="agent-pill mono ${agentClass(m.sender_agent_id)}">${agentIconHtml(m.sender_agent_id)}${esc(m.sender_agent_id)}</span>
-                <span class="hint">→</span>
-                <span class="agent-pill mono ${agentClass(m.recipient_agent_id)}">${agentIconHtml(m.recipient_agent_id)}${esc(m.recipient_agent_id)}</span>
-                ${
-                  m.task_id
-                    ? `<button type="button" class="task-link mono" data-jump-task="${esc(m.task_id)}">${esc(m.task_id)}</button>`
-                    : ""
-                }
-              </div>
-              <div class="msg-meta">
-                ${m.delivered_via ? `<span class="chip mono">via ${esc(m.delivered_via)}</span>` : ""}
-                <span class="badge ${badgeClass(m.status)}">${esc(m.status)}</span>
-                <span class="mono hint">${esc(fmtDateTime(m.created_at))}</span>
-              </div>
-            </div>
-            ${
-              parent
-                ? `<div class="reply-quote">↩ 回复 <span class="mono">${esc(parent.sender_agent_id)}</span>：${esc(
-                    (parent.content || "").slice(0, 110)
-                  )}${(parent.content || "").length > 110 ? "…" : ""}</div>`
-                : ""
-            }
-            <div class="msg-content ${isLong && !expanded ? "collapsed" : ""}">${esc(m.content)}</div>
-            ${
-              isLong
-                ? `<button type="button" class="expand-btn" data-expand="${esc(m.message_id)}">${
-                    expanded ? "收起全文" : "展开全文"
-                  }</button>`
-                : ""
-            }
-          </article>
-        `;
-      })
-      .join("");
+    const selfId = state.selectedAgent || null;
+    const dayKey = (m) => {
+      const d = new Date(m.created_at || 0);
+      return Number.isNaN(d.getTime()) ? "" : d.toISOString().slice(0, 10);
+    };
+
+    const blocks = [];
+    let prevDay = null;
+    for (const m of ordered) {
+      const dk = dayKey(m);
+      if (dk && dk !== prevDay) {
+        blocks.push(`<div class="chat-divider">${esc(fmtDateTime(m.created_at))}</div>`);
+        prevDay = dk;
+      }
+      blocks.push(renderChatMessage(m, selfId, msgById));
+    }
+
+    els.messagesList.innerHTML = blocks.join("");
 
     els.messagesList.querySelectorAll("[data-expand]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -725,6 +877,78 @@
     els.messagesList.querySelectorAll("[data-jump-task]").forEach((btn) => {
       btn.addEventListener("click", () => jumpToTask(btn.getAttribute("data-jump-task")));
     });
+  }
+
+  // 行内代码 / 路径转成等宽浅灰徽章
+  function inlineCode(text) {
+    return esc(text).replace(
+      /([A-Za-z0-9_\-.]+(?:\/[A-Za-z0-9_\-.]+)+|[A-Za-z0-9_\-]+\.(?:py|md|sh|json|toml|yaml|yml|js|ts|txt))/g,
+      (m) => `<span class="code-badge">${m}</span>`
+    );
+  }
+
+  function chatStateGlyph(m) {
+    switch (m.status) {
+      case "read": return "✓✓ 已读";
+      case "delivered": return "✓ 已送达";
+      case "replied": return "✓✓ 已回复";
+      case "sent": return "✓ 已发送";
+      case "failed":
+      case "declined":
+      case "error": return "⚠ 投递失败";
+      default: return esc(m.status || "");
+    }
+  }
+
+  function renderChatMessage(m, selfId, msgById) {
+    const isSelf = Boolean(selfId && m.sender_agent_id === selfId);
+    const parent = m.reply_to_message_id ? msgById.get(m.reply_to_message_id) : null;
+    const raw = m.content || "";
+    const isLong = raw.length > 260 || raw.split("\n").length > 5;
+    const expanded = state.expandedMsgs.has(m.message_id);
+    const failed = ["failed", "declined", "error"].includes(m.status);
+
+    const time = fmtTime(m.created_at);
+    const via = m.delivered_via ? ` · via ${esc(m.delivered_via)}` : "";
+    const stateGlyph = chatStateGlyph(m);
+
+    return `
+      <article class="chat-msg ${isSelf ? "is-self" : ""}">
+        <span class="chat-avatar ${agentAvatarClass(m.sender_agent_id)}">
+          ${agentIconHtml(m.sender_agent_id)}
+        </span>
+        <div class="chat-bubble">
+          <div class="chat-bubble-head">
+            <span class="chat-sender">${agentIconHtml(m.sender_agent_id)}${esc(m.sender_agent_id)}</span>
+            <span class="chat-recipient mono">→ ${esc(m.recipient_agent_id)}</span>
+            ${
+              m.task_id
+                ? `<button type="button" class="chat-task-link" data-jump-task="${esc(m.task_id)}" title="跳转任务">⎇ ${esc(m.task_id)}</button>`
+                : ""
+            }
+          </div>
+          ${
+            parent
+              ? `<div class="chat-quote">${esc((parent.content || "").slice(0, 140))}${
+                  (parent.content || "").length > 140 ? "…" : ""
+                }</div>`
+              : ""
+          }
+          <div class="chat-content ${isLong && !expanded ? "collapsed" : ""}">${inlineCode(raw)}</div>
+          ${
+            isLong
+              ? `<button type="button" class="expand-btn" data-expand="${esc(m.message_id)}">${
+                  expanded ? "收起全文" : "展开全文"
+                }</button>`
+              : ""
+          }
+          <div class="chat-meta">
+            <span>${esc(time)}</span>${via}
+            <span class="chat-meta-state ${failed ? "is-failed" : ""}">${stateGlyph}</span>
+          </div>
+        </div>
+      </article>
+    `;
   }
 
   function classifyEvent(ev) {
@@ -1023,7 +1247,44 @@
 
   els.refreshBtn.addEventListener("click", fetchState);
 
+  function initGraphControls() {
+    const winSeg = document.getElementById("graph-window-seg");
+    const hopSeg = document.getElementById("graph-hop-seg");
+    if (!winSeg || !hopSeg) return;
+
+    winSeg.querySelectorAll("button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.graphWindow = btn.getAttribute("data-window");
+        winSeg.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
+        render();
+      });
+    });
+
+    hopSeg.querySelectorAll("button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.graphHop = Number(btn.getAttribute("data-hop")) || 1;
+        hopSeg.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
+        render();
+      });
+    });
+  }
+
+  function initThreadSort() {
+    const seg = document.getElementById("thread-order-seg");
+    if (!seg) return;
+    seg.querySelectorAll("button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.threadOrder = btn.getAttribute("data-order") === "desc" ? "desc" : "asc";
+        seg.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
+        render();
+      });
+    });
+  }
+
   initSidebar();
+  initGraphControls();
+  initThreadSort();
+
   fetchState();
   setupPolling();
 })();
