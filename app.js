@@ -686,8 +686,15 @@
   const GRAPH_WINDOW_MS = { "1h": 3.6e6, "24h": 8.64e7, "7d": 6.048e8, all: null };
   const GRAPH_MAX_PER_LAYER = 8;
   const GRAPH_MIN_SCALE = 0.5;
-  const GRAPH_MAX_SCALE = 2.2;
+  const GRAPH_MAX_SCALE = 2.0;
   const GRAPH_DRAG_THRESHOLD = 4;
+
+  // 节点卡片统一固定尺寸，避免长名称把卡片撑宽后互相撞车
+  const NODE_W = 216;
+  const NODE_H = 64;
+  // 防碰撞最小间距：水平 NODE_W+36 或纵向 NODE_H+28，二者满足其一即可
+  const NODE_GAP_X = NODE_W + 36;
+  const NODE_GAP_Y = NODE_H + 28;
 
   // 当前布局与手势状态放模块级，避免 3s 轮询重绘时丢失
   let graphLayout = null;
@@ -825,13 +832,19 @@
     const center = state.selectedAgent;
     if (!center) return;
     if (id === center) {
-      state.selectedAgent = null;
-      state.selectedPair = null;
-    } else {
-      const parts = [center, id].sort();
-      const pair = parts[0] + "⇄" + parts[1];
-      state.selectedPair = state.selectedPair === pair ? null : pair;
+      if (state.selectedPair) {
+        // 有连线筛选时只取消连线筛选，恢复查看该 Agent 全部消息
+        state.selectedPair = null;
+        render();
+      } else {
+        // 无连线筛选：仅平滑居中，不做任何清除
+        fitGraphToView();
+      }
+      return;
     }
+    // 非焦点邻居：切换为新焦点
+    state.selectedAgent = id;
+    state.selectedPair = null;
     render();
   }
 
@@ -843,39 +856,80 @@
 
   // 虚拟画布布局（不含用户拖拽偏移）
   function layoutGraph(ego, center) {
-    const width = 760;
-    const r1 = 150;
-    const r2 = 268;
-    const ringMax = state.graphHop >= 2 ? r2 : r1;
-    const height =
-      ego.hop1.length === 1 && state.graphHop === 1
-        ? 170
-        : Math.max(400, Math.round(ringMax * 2 + 130));
-    const cx = width / 2;
-    const cy = height / 2;
     const pos = new Map();
-    pos.set(center, { x: cx, y: cy, hop: 0 });
+    const pad = 40;
 
-    if (ego.hop1.length === 1) {
-      const span = Math.min(240, r1);
-      pos.set(ego.hop1[0], { x: cx + span, y: cy, hop: 1 });
-      ego.hop2.forEach((id, i) => {
-        const n = Math.max(1, ego.hop2.length);
-        const angle = (2 * Math.PI * i) / n - Math.PI / 2 + Math.PI / n;
-        pos.set(id, { x: cx + span + 130 * Math.cos(angle), y: cy + 130 * Math.sin(angle), hop: 2 });
-      });
-    } else {
-      ego.hop1.forEach((id, i) => {
-        const angle = (2 * Math.PI * i) / ego.hop1.length - Math.PI / 2;
-        pos.set(id, { x: cx + r1 * Math.cos(angle), y: cy + r1 * Math.sin(angle), hop: 1 });
-      });
-      ego.hop2.forEach((id, i) => {
-        const n = Math.max(1, ego.hop2.length);
-        const angle = (2 * Math.PI * i) / n - Math.PI / 2 + Math.PI / n;
-        pos.set(id, { x: cx + r2 * Math.cos(angle), y: cy + r2 * Math.sin(angle), hop: 2 });
-      });
+    // 仅 2 个节点：左右水平对称，中心距 380px，两卡之间留 164px 净走廊
+    if (ego.hop1.length === 1 && ego.hop2.length === 0) {
+      const width = 720;
+      const height = 240;
+      const cx = width / 2;
+      const cy = height / 2;
+      pos.set(center, { x: cx - 190, y: cy, hop: 0 });
+      pos.set(ego.hop1[0], { x: cx + 190, y: cy, hop: 1 });
+      return { width, height, pos };
     }
-    return { width, height, cx, cy, pos };
+
+    // 多邻居：椭圆布局，半径随数量增长以满足最小间距
+    const grow1 = Math.max(0, ego.hop1.length - 4);
+    const rx1 = 310 + grow1 * 46;
+    const ry1 = 115 + grow1 * 34;
+    const grow2 = Math.max(0, ego.hop2.length - 4);
+    const rx2 = 540 + grow2 * 46;
+    const ry2 = 185 + grow2 * 34;
+
+    pos.set(center, { x: 0, y: 0, hop: 0 });
+    const ring = (ids, rx, ry, hop, phase) => {
+      const n = ids.length;
+      ids.forEach((id, i) => {
+        const angle = (2 * Math.PI * i) / n - Math.PI / 2 + phase;
+        pos.set(id, { x: rx * Math.cos(angle), y: ry * Math.sin(angle), hop });
+      });
+    };
+    ring(ego.hop1, rx1, ry1, 1, 0);
+    if (ego.hop2.length) ring(ego.hop2, rx2, ry2, 2, Math.PI / Math.max(1, ego.hop2.length));
+
+    // 兜底：任何一对节点若水平与纵向间距都不足，则纵向推开，保证绝不重叠
+    const ids = [...pos.keys()];
+    for (let pass = 0; pass < 16; pass++) {
+      let moved = false;
+      for (let i = 0; i < ids.length; i++) {
+        for (let j = i + 1; j < ids.length; j++) {
+          const a = pos.get(ids[i]);
+          const b = pos.get(ids[j]);
+          const dx = Math.abs(a.x - b.x);
+          const dy = Math.abs(a.y - b.y);
+          if (dx >= NODE_GAP_X || dy >= NODE_GAP_Y) continue;
+          const need = NODE_GAP_Y - dy;
+          const dir = b.y >= a.y ? 1 : -1;
+          a.y -= (dir * need) / 2;
+          b.y += (dir * need) / 2;
+          moved = true;
+        }
+      }
+      if (!moved) break;
+    }
+
+    // 画布尺寸按实际节点外接框 + padding
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const p of pos.values()) {
+      minX = Math.min(minX, p.x - NODE_W / 2);
+      maxX = Math.max(maxX, p.x + NODE_W / 2);
+      minY = Math.min(minY, p.y - NODE_H / 2);
+      maxY = Math.max(maxY, p.y + NODE_H / 2);
+    }
+    const width = Math.round(maxX - minX + pad * 2);
+    const height = Math.round(maxY - minY + pad * 2);
+    const ox = pad - minX;
+    const oy = pad - minY;
+    for (const p of pos.values()) {
+      p.x += ox;
+      p.y += oy;
+    }
+    return { width, height, pos };
   }
 
   // 基础布局 + 用户拖拽偏移
@@ -887,18 +941,54 @@
     return off ? { x: base.x + off.dx, y: base.y + off.dy, hop: base.hop } : base;
   }
 
-  function edgePathD(p1, p2, cx, cy) {
-    const mx = (p1.x + p2.x) / 2;
-    const my = (p1.y + p2.y) / 2;
-    const cxm = (mx + cx) / 2;
-    const cym = (my + cy) / 2;
-    const ctrlX = mx + (cxm - mx) * 0.18;
-    const ctrlY = my + (cym - my) * 0.18;
-    return (
-      "M " + p1.x.toFixed(1) + " " + p1.y.toFixed(1) +
-      " Q " + ctrlX.toFixed(1) + " " + ctrlY.toFixed(1) +
-      " " + p2.x.toFixed(1) + " " + p2.y.toFixed(1)
-    );
+  // 三次贝塞尔 t=0.5 处的真实中点
+  function cubicMid(x0, y0, x1, y1, x2, y2, x3, y3) {
+    return { x: (x0 + 3 * x1 + 3 * x2 + x3) / 8, y: (y0 + 3 * y1 + 3 * y2 + y3) / 8 };
+  }
+
+  // 端口到端口的平滑三次贝塞尔：返回路径 d 与曲线真实中点
+  function edgeGeometry(p1, p2) {
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+
+    // 几乎垂直对齐：改走上下边缘中点
+    if (Math.abs(dx) < NODE_W * 0.5) {
+      const down = dy >= 0;
+      const x1 = p1.x;
+      const y1 = p1.y + (down ? NODE_H / 2 : -NODE_H / 2);
+      const x2 = p2.x;
+      const y2 = p2.y + (down ? -NODE_H / 2 : NODE_H / 2);
+      const bend = Math.max(48, Math.abs(y2 - y1) * 0.42);
+      const s = down ? 1 : -1;
+      return {
+        d:
+          "M " + x1.toFixed(1) + " " + y1.toFixed(1) +
+          " C " + x1.toFixed(1) + " " + (y1 + s * bend).toFixed(1) +
+          ", " + x2.toFixed(1) + " " + (y2 - s * bend).toFixed(1) +
+          ", " + x2.toFixed(1) + " " + y2.toFixed(1),
+        mid: cubicMid(x1, y1, x1, y1 + s * bend, x2, y2 - s * bend, x2, y2),
+      };
+    }
+
+    const rightward = dx >= 0;
+    const x1 = p1.x + (rightward ? NODE_W / 2 : -NODE_W / 2);
+    const y1 = p1.y;
+    const x2 = p2.x + (rightward ? -NODE_W / 2 : NODE_W / 2);
+    const y2 = p2.y;
+    const bend = Math.max(48, Math.abs(x2 - x1) * 0.42);
+    const s = rightward ? 1 : -1;
+    return {
+      d:
+        "M " + x1.toFixed(1) + " " + y1.toFixed(1) +
+        " C " + (x1 + s * bend).toFixed(1) + " " + y1.toFixed(1) +
+        ", " + (x2 - s * bend).toFixed(1) + " " + y2.toFixed(1) +
+        ", " + x2.toFixed(1) + " " + y2.toFixed(1),
+      mid: cubicMid(x1, y1, x1 + s * bend, y1, x2 - s * bend, y2, x2, y2),
+    };
+  }
+
+  function edgePathD(p1, p2) {
+    return edgeGeometry(p1, p2).d;
   }
 
   function applyGraphTransform() {
@@ -914,27 +1004,23 @@
   // 仅改写坐标，不重建 DOM（拖拽时高频调用）
   function paintGraphPositions() {
     if (!graphLayout) return;
-    const cx = graphLayout.cx;
-    const cy = graphLayout.cy;
     els.interactionGraph.querySelectorAll(".graph-node").forEach((el) => {
       const p = effectivePos(el.getAttribute("data-agent"));
       if (!p) return;
-      const w = Number(el.getAttribute("data-w")) || 118;
-      el.setAttribute("transform", "translate(" + (p.x - w / 2).toFixed(1) + ", " + (p.y - 19).toFixed(1) + ")");
+      el.setAttribute(
+        "transform",
+        "translate(" + (p.x - NODE_W / 2).toFixed(1) + ", " + (p.y - NODE_H / 2).toFixed(1) + ")"
+      );
     });
     els.interactionGraph.querySelectorAll(".graph-edge").forEach((el) => {
       const p1 = effectivePos(el.getAttribute("data-a"));
       const p2 = effectivePos(el.getAttribute("data-b"));
       if (!p1 || !p2) return;
+      const geo = edgeGeometry(p1, p2);
       const path = el.querySelector(".graph-edge-path");
-      if (path) path.setAttribute("d", edgePathD(p1, p2, cx, cy));
+      if (path) path.setAttribute("d", geo.d);
       const cnt = el.querySelector(".graph-edge-count");
-      if (cnt) {
-        cnt.setAttribute(
-          "transform",
-          "translate(" + ((p1.x + p2.x) / 2).toFixed(1) + ", " + ((p1.y + p2.y) / 2).toFixed(1) + ")"
-        );
-      }
+      if (cnt) cnt.setAttribute("transform", "translate(" + geo.mid.x.toFixed(1) + ", " + geo.mid.y.toFixed(1) + ")");
     });
   }
 
@@ -960,7 +1046,10 @@
     const cw = wrap.clientWidth;
     const ch = wrap.clientHeight;
     if (!cw || !ch) return false;
-    const scale = clampScale(Math.min(cw / graphLayout.width, ch / graphLayout.height) * 0.92);
+    // 自动适配上限 1.0：2 节点时不再被拉成巨型卡片；手动滚轮 / + 仍可放大到 2.0
+    const scale = clampScale(
+      Math.min(1, (cw / graphLayout.width) * 0.9, (ch / graphLayout.height) * 0.88)
+    );
     state.graphTransform = {
       scale: scale,
       x: (cw - graphLayout.width * scale) / 2,
@@ -1048,32 +1137,46 @@
       pendingFit = true;
     }
 
-    const cx = graphLayout.cx;
-    const cy = graphLayout.cy;
     const t = state.graphTransform;
+
+    // 每个节点在当前时间窗口内的交互消息总数
+    const windowMs = graphWindowMs();
+    const nowTs = Date.now();
+    const nodeMsgCount = new Map();
+    for (const m of messages) {
+      if (!m.created_at) continue;
+      if (windowMs != null) {
+        const ts = new Date(m.created_at).getTime();
+        if (Number.isNaN(ts) || nowTs - ts > windowMs) continue;
+      }
+      for (const id of [m.sender_agent_id, m.recipient_agent_id]) {
+        if (id) nodeMsgCount.set(id, (nodeMsgCount.get(id) || 0) + 1);
+      }
+    }
 
     const edgeSvg = ego.edges
       .map((e) => {
         const p1 = effectivePos(e.a);
         const p2 = effectivePos(e.b);
         if (!p1 || !p2) return "";
+        const geo = edgeGeometry(p1, p2);
         const isSelfPair = state.selectedPair === e.pair;
         const dimmed = state.selectedPair && !isSelfPair ? 0.3 : 1;
-        const mx = (p1.x + p2.x) / 2;
-        const my = (p1.y + p2.y) / 2;
-        const pillW = e.count >= 10 ? 26 : 18;
+        const txt = e.count + " 条";
+        const pillW = Math.max(42, txt.length * 7.5 + 20);
         return (
           '<g class="graph-edge' + (isSelfPair ? " selected" : "") + '"' +
           ' data-pair="' + esc(e.pair) + '" data-a="' + esc(e.a) + '" data-b="' + esc(e.b) + '"' +
           ' style="opacity:' + dimmed + '">' +
-          '<path class="graph-edge-path" d="' + edgePathD(p1, p2, cx, cy) + '"' +
-          ' fill="none" stroke="' + (isSelfPair ? "var(--accent)" : "#94a3b8") + '"' +
-          ' stroke-width="1.5" marker-end="url(#graph-arrow)" />' +
-          '<g class="graph-edge-count" transform="translate(' + mx.toFixed(1) + ", " + my.toFixed(1) + ')">' +
-          '<rect x="' + (-pillW / 2).toFixed(1) + '" y="-8" width="' + pillW + '" height="16" rx="8"' +
-          ' fill="#ffffff" stroke="rgba(15,23,42,0.1)" />' +
-          '<text x="0" y="4" text-anchor="middle" font-family="ui-monospace, monospace"' +
-          ' font-size="10.5" font-weight="600" fill="#0f172a">' + e.count + "</text>" +
+          '<path class="graph-edge-path" d="' + geo.d + '" fill="none"' +
+          ' stroke="' + (isSelfPair ? "#4f46e5" : "#cbd5e1") + '"' +
+          ' stroke-width="' + (isSelfPair ? 2 : 1.75) + '"' +
+          ' marker-end="url(#' + (isSelfPair ? "graph-arrow-active" : "graph-arrow") + ')" />' +
+          '<g class="graph-edge-count" transform="translate(' + geo.mid.x.toFixed(1) + ", " + geo.mid.y.toFixed(1) + ')">' +
+          '<rect class="graph-edge-pill" x="' + (-pillW / 2).toFixed(1) + '" y="-11" width="' + pillW.toFixed(1) +
+          '" height="22" rx="11" />' +
+          '<text class="graph-edge-pill-text" x="0" y="4" text-anchor="middle"' +
+          ' font-family="var(--font-sans)" font-size="11" font-weight="600">' + esc(txt) + "</text>" +
           "</g></g>"
         );
       })
@@ -1086,10 +1189,15 @@
         const info = agentMap.get(id);
         const live = info ? isOnline(info) : false;
         const isCenter = id === center;
-        const label = agentShortName(id);
+        const fullName = agentShortName(id);
+        // 超过 16 字符截断，完整名称放在 <title> 里
+        const label = fullName.length > 16 ? fullName.slice(0, 15) + "…" : fullName;
         const iconSlug = agentIconSlug(id);
-        const nameW = label.length * 7.2 + 14;
-        const boxW = Math.max(118, Math.min(220, 38 + nameW));
+        const colon = id.indexOf(":");
+        const platform = colon >= 0 ? id.slice(0, colon) : "";
+        const msgCount = nodeMsgCount.get(id) || 0;
+        const sub = (platform ? platform + " · " : "") + msgCount + " 条消息";
+        const accent = isCenter ? "#4f46e5" : "#cbd5e1";
         const cls = [
           "graph-node",
           isCenter ? "is-center" : "",
@@ -1099,21 +1207,26 @@
           .filter(Boolean)
           .join(" ");
         return (
-          '<g class="' + cls + '" data-agent="' + esc(id) + '" data-w="' + boxW + '"' +
-          ' transform="translate(' + (p.x - boxW / 2).toFixed(1) + ", " + (p.y - 19).toFixed(1) + ')">' +
-          '<rect width="' + boxW + '" height="38" rx="10" fill="#ffffff" stroke="' +
-          (isCenter ? "#3b82f6" : "rgba(15,23,42,0.1)") + '" stroke-width="' + (isCenter ? 2 : 1) + '" />' +
-          '<circle cx="15" cy="19" r="4" fill="' +
-          (live ? "var(--status-online)" : "var(--status-offline)") + '" />' +
-          (iconSlug
-            ? '<image href="/icons/lobe/' + iconSlug + '-color.svg" x="24" y="10" width="18" height="18" />'
-            : "") +
-          '<text x="46" y="24" font-family="var(--font-sans)" font-size="12" font-weight="600" fill="#0f172a">' +
-          esc(label) + "</text>" +
+          '<g class="' + cls + '" data-agent="' + esc(id) + '"' +
+          ' transform="translate(' + (p.x - NODE_W / 2).toFixed(1) + ", " + (p.y - NODE_H / 2).toFixed(1) + ')">' +
+          "<title>" + esc(id) + "</title>" +
           (isCenter
-            ? '<text x="' + boxW / 2 + '" y="50" text-anchor="middle" font-family="var(--font-sans)"' +
-              ' font-size="10.5" font-weight="600" fill="#3b82f6">中心</text>'
+            ? '<rect x="-4" y="-4" width="224" height="72" rx="15" fill="none"' +
+              ' stroke="rgba(79, 70, 229, 0.14)" stroke-width="4" />'
             : "") +
+          '<rect width="216" height="64" rx="12" fill="#ffffff" stroke="' + (isCenter ? "#4f46e5" : "#e2e8f0") + '"' +
+          ' stroke-width="' + (isCenter ? 1.5 : 1) + '" filter="url(#node-shadow)" />' +
+          '<rect x="14" y="15" width="34" height="34" rx="9" fill="#f1f5f9" />' +
+          (iconSlug
+            ? '<image href="/icons/lobe/' + iconSlug + '-color.svg" x="21" y="22" width="20" height="20" />'
+            : "") +
+          '<circle cx="46" cy="47" r="4.5" fill="' + (live ? "#10b981" : "#cbd5e1") + '"' +
+          ' stroke="#ffffff" stroke-width="2" />' +
+          '<text x="58" y="29" font-family="var(--font-sans)" font-size="13" font-weight="600" fill="#0f172a">' +
+          esc(label) + "</text>" +
+          '<text x="58" y="47" font-family="var(--font-sans)" font-size="11" fill="#64748b">' + esc(sub) + "</text>" +
+          '<circle class="graph-handle" cx="0" cy="32" r="4" fill="#ffffff" stroke="' + accent + '" stroke-width="1.5" />' +
+          '<circle class="graph-handle" cx="216" cy="32" r="4" fill="#ffffff" stroke="' + accent + '" stroke-width="1.5" />' +
           "</g>"
         );
       })
@@ -1122,8 +1235,19 @@
     els.interactionGraph.innerHTML =
       '<svg class="graph-svg" width="100%" height="100%" role="img" aria-label="以 ' +
       esc(agentShortName(center)) + ' 为中心的协作拓扑">' +
-      '<defs><marker id="graph-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6"' +
-      ' orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8" /></marker></defs>' +
+      "<defs>" +
+      '<filter id="node-shadow" x="-20%" y="-20%" width="140%" height="150%">' +
+      '<feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0f172a" flood-opacity="0.06" />' +
+      "</filter>" +
+      '<marker id="graph-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"' +
+      ' orient="auto-start-reverse">' +
+      '<path d="M 1 1.5 L 9 5 L 1 8.5" fill="none" stroke="#cbd5e1" stroke-width="1.6"' +
+      ' stroke-linecap="round" stroke-linejoin="round" /></marker>' +
+      '<marker id="graph-arrow-active" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"' +
+      ' orient="auto-start-reverse">' +
+      '<path d="M 1 1.5 L 9 5 L 1 8.5" fill="none" stroke="#4f46e5" stroke-width="1.8"' +
+      ' stroke-linecap="round" stroke-linejoin="round" /></marker>' +
+      "</defs>" +
       '<g id="graph-viewport" transform="translate(' + t.x.toFixed(1) + ", " + t.y.toFixed(1) +
       ") scale(" + t.scale.toFixed(3) + ')">' +
       edgeSvg + nodeSvg +

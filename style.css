@@ -1328,14 +1328,57 @@ html, body {
   cursor: pointer;
 }
 
-.graph-edge path {
-  transition: stroke 0.15s ease, opacity 0.15s ease;
+.graph-edge-path {
+  transition: stroke 0.15s ease, stroke-width 0.15s ease;
 }
 
-.graph-edge:hover path { stroke: var(--accent); }
-.graph-edge.selected path { stroke: var(--accent); }
+/* hover / 选中：靛蓝加粗 + 柔和虚线流动 */
+.graph-edge:hover .graph-edge-path,
+.graph-edge.selected .graph-edge-path {
+  stroke: #4f46e5;
+  stroke-width: 2;
+  stroke-dasharray: 6 4;
+  animation: concordEdgeFlow 1.2s linear infinite;
+}
+
+@keyframes concordEdgeFlow {
+  to { stroke-dashoffset: -20; }
+}
+
+/* 连线中点消息胶囊 */
+.graph-edge-pill {
+  fill: #ffffff;
+  stroke: rgba(15, 23, 42, 0.08);
+  stroke-width: 1;
+  filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.06));
+  transition: fill 0.15s ease, stroke 0.15s ease;
+}
+
+.graph-edge-pill-text {
+  fill: #475569;
+  transition: fill 0.15s ease;
+}
+
+.graph-edge:hover .graph-edge-pill,
+.graph-edge.selected .graph-edge-pill {
+  fill: #eef2ff;
+  stroke: #c7d2fe;
+}
+
+.graph-edge:hover .graph-edge-pill-text,
+.graph-edge.selected .graph-edge-pill-text {
+  fill: #4f46e5;
+}
 
 .graph-node { cursor: pointer; }
+
+.graph-handle {
+  transition: stroke 0.15s ease, r 0.15s ease;
+}
+
+.graph-node:hover .graph-handle {
+  stroke: #4f46e5;
+}
 
 /* 聊天引导卡片（未选中 Agent 时的空态） */
 .graph-guide {
@@ -1620,10 +1663,6 @@ html, body {
 }
 
 .graph-node.is-dim { opacity: 0.55; }
-
-.graph-node.is-center rect:first-of-type {
-  filter: drop-shadow(0 0 5px rgba(59, 130, 246, 0.45));
-}
 
 .graph-node text {
   font-family: var(--font-sans);
