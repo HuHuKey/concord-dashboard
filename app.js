@@ -635,6 +635,16 @@
     window.addEventListener("resize", syncAgentsScrollHint);
   }
 
+  // task_id 与 agent_id 后缀相同时不再重复括号内容，避免 Alerts 卡片折成多行
+  function shortOwnerLabel(t) {
+    const taskId = String(t.task_id || "");
+    const agentId = String(t.agent_id || "");
+    const idx = agentId.indexOf(":");
+    const suffix = idx >= 0 ? agentId.slice(idx + 1) : agentId;
+    if (suffix && suffix === taskId) return taskId;
+    return `${taskId} (${agentId})`;
+  }
+
   function renderAlerts(alerts) {
     const overlaps = alerts?.overlaps || [];
     const failed = alerts?.failed_messages || [];
@@ -651,11 +661,12 @@
     }
     const items = [];
     for (const o of overlaps) {
-      const owners = o.tasks.map((t) => `${t.task_id} (${t.agent_id})`).join(" vs ");
+      const owners = o.tasks.map((t) => shortOwnerLabel(t)).join(" vs ");
+      const fullOwners = o.tasks.map((t) => `${t.task_id} (${t.agent_id})`).join(" vs ");
       items.push(`
         <div class="alert-item alert-warn">
           <div><strong>文件重叠</strong> <span class="mono">${esc(o.path)}</span></div>
-          <div class="hint mono">${esc(owners)}</div>
+          <div class="hint mono" title="${esc(fullOwners)}">${esc(owners)}</div>
         </div>
       `);
     }
@@ -1678,7 +1689,7 @@
         <tbody>
           ${filtered
             .map((t) => {
-              const sel = t.task_id === state.selectedTaskId ? "selected" : "";
+              const sel = state.drawerOpen && t.task_id === state.selectedTaskId ? "selected" : "";
               const owner = t.assigned_agent_id || t.agent_id || "—";
               return `
                 <tr class="task-row ${sel}" tabindex="0" data-task="${esc(t.task_id)}">
@@ -1829,6 +1840,8 @@
   function closeDrawer() {
     state.drawerOpen = false;
     applyDrawerState();
+    // 关闭后立即取消选中行高亮，避免误以为详情仍展开
+    if (state.data) renderTasks(state.data.tasks || []);
   }
 
   function initDrawer() {
@@ -1846,6 +1859,7 @@
     if (!state.data) return;
     const d = state.data;
     els.repoName.textContent = d.repo_name || "Concord";
+    els.repoName.title = d.repo || "";
     els.repoPath.textContent = d.repo || "";
     els.updatedAt.textContent = fmtTime(d.generated_at);
     els.clearAgentBtn.classList.toggle("hidden", !state.selectedAgent);
@@ -1919,11 +1933,43 @@
     state.live = !state.live;
     els.toggleLiveBtn.setAttribute("aria-pressed", state.live ? "true" : "false");
     els.toggleLiveBtn.classList.toggle("is-paused", !state.live);
-    els.liveLabel.textContent = state.live ? "自动刷新 3s" : "已暂停";
+    els.liveLabel.textContent = state.live ? "Live · 3s" : "已暂停";
     setupPolling();
   });
 
-  els.refreshBtn.addEventListener("click", fetchState);
+  // 手动刷新：图标转一圈后重新拉取
+  els.refreshBtn.addEventListener("click", () => {
+    els.refreshBtn.classList.remove("is-spinning");
+    void els.refreshBtn.offsetWidth; // 强制回流以重启动画
+    els.refreshBtn.classList.add("is-spinning");
+    fetchState();
+  });
+
+  // `/` 聚焦搜索框，`Esc` 清空或失焦
+  function initSearchShortcut() {
+    const input = els.filterInput;
+    if (!input) return;
+    document.addEventListener("keydown", (e) => {
+      const t = e.target;
+      const typing =
+        t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+      if (e.key === "/" && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        input.focus();
+        if (typeof input.select === "function") input.select();
+        return;
+      }
+      if (e.key === "Escape" && document.activeElement === input) {
+        if (input.value) {
+          input.value = "";
+          state.filterText = "";
+          render();
+        } else {
+          input.blur();
+        }
+      }
+    });
+  }
 
   function initGraphControls() {
     const winSeg = document.getElementById("graph-window-seg");
@@ -1966,6 +2012,7 @@
   initGraphSummary();
   initThreadSort();
   initDrawer();
+  initSearchShortcut();
 
   fetchState();
   setupPolling();

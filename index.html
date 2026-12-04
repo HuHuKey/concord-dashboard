@@ -9,25 +9,49 @@
 <body>
   <header class="topbar">
     <div class="topbar-left">
-      <span class="brand">Concord</span>
+      <svg class="brand-mark" viewBox="0 0 24 24" width="22" height="22" fill="none" aria-hidden="true">
+        <rect width="24" height="24" rx="6" fill="#4338ca"></rect>
+        <path d="M9.6 8.2 14.2 7.3M8.9 10.8 12.1 14.6M15.4 8.8 13.6 14.2" stroke="#ffffff" stroke-width="1.2" stroke-linecap="round" opacity="0.75"></path>
+        <circle cx="8" cy="9" r="2" fill="#ffffff"></circle>
+        <circle cx="16" cy="7" r="2" fill="#ffffff"></circle>
+        <circle cx="13" cy="16" r="2" fill="#ffffff"></circle>
+      </svg>
+      <span class="brand-name">Concord</span>
+      <span class="crumb-sep" aria-hidden="true">/</span>
       <span class="repo-name" id="repo-name">Loading…</span>
-      <span class="repo-path mono" id="repo-path"></span>
+      <span class="repo-path mono" id="repo-path" hidden></span>
+    </div>
+    <div class="topbar-center">
+      <div class="search-box">
+        <svg class="search-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.5"></circle>
+          <path d="M10.5 10.5 14 14"></path>
+        </svg>
+        <input
+          id="filter-input"
+          class="filter-input"
+          type="search"
+          placeholder="搜索 Agent、任务或分支…"
+          aria-label="筛选"
+        >
+        <kbd class="search-kbd" aria-hidden="true">/</kbd>
+      </div>
     </div>
     <div class="topbar-right">
-      <input
-        id="filter-input"
-        class="filter-input"
-        type="search"
-        placeholder="搜索 Agent、任务或分支…"
-        aria-label="筛选"
-      >
-      <button id="clear-agent-btn" class="btn btn-ghost hidden" type="button">清除筛选</button>
-      <button id="toggle-live-btn" class="btn btn-live" type="button" aria-pressed="true">
-        <span class="dot dot-live"></span>
-        <span id="live-label">自动刷新 3s</span>
-      </button>
-      <button id="refresh-btn" class="btn" type="button">刷新</button>
-      <span class="updated-at mono" id="updated-at">--:--:--</span>
+      <button id="clear-agent-btn" class="clear-pill hidden" type="button">清除筛选</button>
+      <div class="live-group">
+        <button id="toggle-live-btn" class="live-toggle" type="button" aria-pressed="true" title="切换自动刷新">
+          <span class="dot dot-live"></span>
+          <span id="live-label">Live · 3s</span>
+        </button>
+        <span class="updated-at mono" id="updated-at" title="上次数据同步时间">--:--:--</span>
+        <button id="refresh-btn" class="icon-btn" type="button" title="立即刷新" aria-label="立即刷新">
+          <svg class="refresh-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"></path>
+            <path d="M13.5 2.5v3h-3"></path>
+          </svg>
+        </button>
+      </div>
     </div>
   </header>
 
