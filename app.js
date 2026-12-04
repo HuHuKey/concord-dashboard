@@ -101,34 +101,36 @@
     return agentId.length > 26 ? `${agentId.slice(0, 24)}…` : agentId;
   }
 
-  // 品牌图标（lobe-icons，MIT）。只返回 CSS class，颜色由 currentColor 决定，
-  // 因此图标会自动跟随所在 pill / 卡片的主题色。未知 agent 返回空串。
+  // 品牌图标（lobe-icons，MIT）。用官方 -color 变体保留品牌配色；
+  // 一律通过 <img> 引外部 SVG 文件，每个文件是独立文档，渐变 id 天然隔离，
+  // 不会像内联 SVG 那样在同页面出现多次时互相覆盖。
   const ICON_BY_PREFIX = {
-    "codex:": "icon-codex",
-    "antigravity:": "icon-antigravity",
-    "deepseek:": "icon-deepseek",
-    "codebuddy:": "icon-codebuddy",
-    "qoder:": "icon-qoder",
+    "codex:": "codex",
+    "antigravity:": "antigravity",
+    "deepseek:": "deepseek",
+    "codebuddy:": "codebuddy",
+    "qoder:": "qoder",
   };
 
-  function agentIconClass(agentId) {
+  function agentIconSlug(agentId) {
     if (!agentId) return "";
-    for (const [prefix, cls] of Object.entries(ICON_BY_PREFIX)) {
-      if (agentId.startsWith(prefix)) return cls;
+    for (const [prefix, slug] of Object.entries(ICON_BY_PREFIX)) {
+      if (agentId.startsWith(prefix)) return slug;
     }
     return "";
   }
 
-  function agentIconHtml(agentId, extraClass = "") {
-    const cls = agentIconClass(agentId);
-    if (!cls) return "";
-    return `<span class="agent-icon ${cls}${extraClass ? ` ${extraClass}` : ""}" aria-hidden="true"></span>`;
+  function agentIconClass(agentId) {
+    const slug = agentIconSlug(agentId);
+    return slug ? `icon-${slug}` : "";
   }
 
-  // SVG 拓扑图里不能用 mask-image，改用 <image href> 直接引同一份 SVG 文件。
-  function agentIconSlug(agentId) {
-    const cls = agentIconClass(agentId);
-    return cls ? cls.replace(/^icon-/, "") : "";
+  // 彩色图标：<img src="/icons/lobe/{slug}-color.svg">
+  function agentIconHtml(agentId, extraClass = "") {
+    const slug = agentIconSlug(agentId);
+    if (!slug) return "";
+    const cls = `agent-icon${extraClass ? ` ${extraClass}` : ""}`;
+    return `<img class="${cls}" src="/icons/lobe/${slug}-color.svg" alt="" aria-hidden="true" draggable="false" />`;
   }
 
   function badgeClass(status) {
@@ -599,7 +601,7 @@
           <circle cx="13" cy="16" r="4.5" fill="${live ? "#15803d" : color}" />
           ${
             iconSlug
-              ? `<image href="/icons/lobe/${iconSlug}.svg" x="22" y="10" width="12" height="12" />`
+              ? `<image href="/icons/lobe/${iconSlug}-color.svg" x="22" y="10" width="12" height="12" />`
               : ""
           }
           <text x="${iconSlug ? 39 : 24}" y="20" font-size="11.5" font-family="ui-monospace, monospace" font-weight="600" fill="#17191e">${esc(label)}</text>

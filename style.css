@@ -405,9 +405,11 @@ html, body {
   justify-content: center;
 }
 
+/* 38px 圆角头像里留 8px 呼吸：22px 是视觉与安全边距的平衡点，
+   再大 codebuddy/qoder 这类顶满画布的图形会贴到圆角上 */
 .agent-avatar .agent-icon {
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
 }
 
 /* 平台低饱和底色 */
@@ -923,6 +925,12 @@ html, body {
   border: 1px solid transparent;
 }
 
+/* 彩色图标细节比单色多，pill 里给到 16px 才看得清品牌图形 */
+.agent-pill .agent-icon {
+  width: 16px;
+  height: 16px;
+}
+
 .pill-codex { background: var(--codex-soft); color: var(--codex); border-color: #ccfbf1; }
 .pill-antigravity { background: var(--agy-soft); color: var(--agy); border-color: #e0e7ff; }
 .pill-deepseek { background: var(--dsh-soft); color: var(--dsh); border-color: #f3e8ff; }
@@ -931,20 +939,15 @@ html, body {
 .pill-other { background: var(--idle-soft); color: var(--ink); border-color: var(--border); }
 
 /* ---- Agent 图标（lobe-icons，MIT）----
-   统一用 mask-image 上色：SVG 只当形状，颜色由 currentColor 决定，
-   因此图标天然跟随 pill / 卡片 / 深色主题的前景色，无需准备两套图。 */
+   直接用官方 -color 变体保留品牌配色。<img> 引外部 SVG，每个文件独立文档，
+   渐变 id 天然隔离；尺寸统一由这里控制，不随父级字号变化。 */
 .agent-icon {
   display: inline-block;
   flex: none;
   width: 14px;
   height: 14px;
-  background-color: currentColor;
-  -webkit-mask-size: contain;
-  mask-size: contain;
-  -webkit-mask-repeat: no-repeat;
-  mask-repeat: no-repeat;
-  -webkit-mask-position: center;
-  mask-position: center;
+  object-fit: contain;
+  vertical-align: middle;
 }
 
 .agent-icon-lg {
@@ -952,18 +955,11 @@ html, body {
   height: 16px;
 }
 
-/* 任务表等纯文本场景：图标作为行内前缀，跟随后面的文字颜色 */
+/* 任务表等纯文本场景：图标作为行内前缀 */
 td .agent-icon {
   vertical-align: -2px;
   margin-right: 5px;
-  color: var(--muted);
 }
-
-.icon-codex { -webkit-mask-image: url(/icons/lobe/codex.svg); mask-image: url(/icons/lobe/codex.svg); }
-.icon-deepseek { -webkit-mask-image: url(/icons/lobe/deepseek.svg); mask-image: url(/icons/lobe/deepseek.svg); }
-.icon-antigravity { -webkit-mask-image: url(/icons/lobe/antigravity.svg); mask-image: url(/icons/lobe/antigravity.svg); }
-.icon-codebuddy { -webkit-mask-image: url(/icons/lobe/codebuddy.svg); mask-image: url(/icons/lobe/codebuddy.svg); }
-.icon-qoder { -webkit-mask-image: url(/icons/lobe/qoder.svg); mask-image: url(/icons/lobe/qoder.svg); }
 
 .msg-meta {
   display: inline-flex;
