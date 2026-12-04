@@ -10,6 +10,8 @@
     expandedMsgs: new Set(),
     live: true,
     timer: null,
+    sidebarCollapsed: false,
+    hoveredAgent: null,
   };
 
   const els = {
@@ -200,6 +202,101 @@
     });
   }
 
+  // ---- Agents 侧边栏：折叠态 / 分组 / 聊天式卡片 ----
+
+  const SIDEBAR_STORAGE_KEY = "concord.sidebar.collapsed";
+
+  function isOnline(agent) {
+    return Boolean(agent.reachable || agent.liveness === "live");
+  }
+
+  // 头像平台底色 class
+  function agentAvatarClass(agentId) {
+    if (!agentId) return "avatar-other";
+    if (agentId.startsWith("codex:")) return "avatar-codex";
+    if (agentId.startsWith("antigravity:")) return "avatar-antigravity";
+    if (agentId.startsWith("deepseek:")) return "avatar-deepseek";
+    if (agentId.startsWith("codebuddy:")) return "avatar-codebuddy";
+    if (agentId.startsWith("qoder:")) return "avatar-qoder";
+    return "avatar-other";
+  }
+
+  // 名称去掉平台前缀（头像已经表达平台），保留唯一标识
+  function agentShortName(agentId) {
+    if (!agentId) return "—";
+    const idx = agentId.indexOf(":");
+    return idx >= 0 ? agentId.slice(idx + 1) : agentId;
+  }
+
+  // /home/hqj/... → ~/...
+  function tildify(path) {
+    if (!path) return "";
+    return String(path).replace(/^\/home\/[^/]+\//, "~/");
+  }
+
+  function agentTaskLine(agent) {
+    const summary = (agent.summary || "").trim();
+    if (summary) return { text: summary, idle: false };
+    const dir = tildify(agent.cwd || "");
+    return { text: dir ? `空闲中 · ${dir}` : "空闲中", idle: true };
+  }
+
+  function agentBranch(agent) {
+    return agent.branch || agent.worktree || "";
+  }
+
+  function renderAgentCard(agent) {
+    const online = isOnline(agent);
+    const selected = state.selectedAgent === agent.agent_id;
+    const cls = [
+      "agent-card",
+      online ? "is-online" : "is-offline",
+      selected ? "is-selected" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+
+    const task = agentTaskLine(agent);
+    const branch = agentBranch(agent);
+    const age = fmtAge(agent.heartbeat_age_seconds);
+
+    return `
+      <button type="button" class="${cls}" data-agent="${esc(agent.agent_id)}"
+        aria-pressed="${selected ? "true" : "false"}"
+        aria-label="${esc(agent.agent_id)}${online ? " · 在线" : " · 离线"}">
+        <span class="agent-avatar ${agentAvatarClass(agent.agent_id)}">
+          ${agentIconHtml(agent.agent_id)}
+          <span class="agent-status ${online ? "is-online" : ""}"></span>
+        </span>
+        <span class="agent-body">
+          <span class="agent-row1">
+            <span class="agent-name">${esc(agentShortName(agent.agent_id))}</span>
+            <span class="agent-time">${esc(age)}</span>
+          </span>
+          <span class="agent-row2 ${task.idle ? "is-idle" : ""}">${esc(task.text)}</span>
+          ${
+            branch
+              ? `<span class="agent-row3"><span class="agent-branch">⎇ ${esc(branch)}</span></span>`
+              : ""
+          }
+        </span>
+      </button>
+    `;
+  }
+
+  function renderAgentGroup(label, agents) {
+    if (!agents.length) return "";
+    return `
+      <div class="agent-group">
+        <div class="agent-group-head">
+          <span>${esc(label)}</span>
+          <span class="group-num">${agents.length}</span>
+        </div>
+        ${agents.map(renderAgentCard).join("")}
+      </div>
+    `;
+  }
+
   function renderAgents(agents) {
     const filtered = agents.filter(matchesFilter);
     els.agentsCount.textContent = String(filtered.length);
@@ -207,27 +304,14 @@
       els.agentsList.innerHTML = '<div class="empty">暂无匹配的 Agent</div>';
       return;
     }
-    els.agentsList.innerHTML = filtered
-      .map((a) => {
-        const dotClass = a.reachable ? "dot-live" : a.liveness === "live" ? "dot-idle" : "dot-off";
-        const selected = state.selectedAgent === a.agent_id ? "selected" : "";
-        const branchOrDir = a.branch || a.worktree || a.cwd || "";
-        return `
-          <button type="button" class="agent-card ${selected}" data-agent="${esc(a.agent_id)}">
-            <div class="agent-top">
-              <span class="agent-id-wrap">
-                <span class="dot ${dotClass}" title="${a.reachable ? "可实时唤醒" : "离线/待机"}"></span>
-                ${agentIconHtml(a.agent_id, "agent-icon-lg")}
-                <span class="agent-id mono">${esc(a.agent_id)}</span>
-              </span>
-              <span class="mono hint">${esc(fmtAge(a.heartbeat_age_seconds))}</span>
-            </div>
-            ${branchOrDir ? `<div class="agent-meta mono">${esc(branchOrDir)}</div>` : ""}
-            ${a.summary ? `<div class="agent-summary">${esc(a.summary)}</div>` : ""}
-          </button>
-        `;
-      })
-      .join("");
+
+    const online = filtered.filter(isOnline);
+    const offline = filtered.filter((a) => !isOnline(a));
+
+    els.agentsList.innerHTML = [
+      renderAgentGroup("在线", online),
+      renderAgentGroup("离线", offline),
+    ].join("");
 
     els.agentsList.querySelectorAll(".agent-card").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -237,6 +321,171 @@
         render();
       });
     });
+
+    attachAgentTooltips();
+  }
+
+  // ---- 折叠态 Tooltip ----
+  // 注意：列表每 3s 轮询重绘一次，innerHTML 被整体替换，所以事件必须委托在
+  // 不会被替换的 #agents-list 容器上，并用 state.hoveredAgent 记住当前悬停对象，
+  // 重绘后据此恢复，否则 Tooltip 会残留在屏幕上。
+  let tooltipEl = null;
+  let tooltipTimer = null;
+
+  function ensureTooltip() {
+    if (tooltipEl) return tooltipEl;
+    tooltipEl = document.createElement("div");
+    tooltipEl.className = "agent-tooltip";
+    tooltipEl.setAttribute("role", "tooltip");
+    document.body.appendChild(tooltipEl);
+    return tooltipEl;
+  }
+
+  function hideTooltip() {
+    if (tooltipTimer) {
+      clearTimeout(tooltipTimer);
+      tooltipTimer = null;
+    }
+    state.hoveredAgent = null;
+    if (tooltipEl) tooltipEl.classList.remove("is-visible");
+  }
+
+  function findAgentCard(agentId) {
+    return els.agentsList.querySelector(
+      `.agent-card[data-agent="${CSS.escape(agentId)}"]`
+    );
+  }
+
+  function showTooltip(agentId) {
+    if (!state.sidebarCollapsed) return;
+    const card = findAgentCard(agentId);
+    const agent = (state.data?.agents || []).find((a) => a.agent_id === agentId);
+    if (!card || !agent) return;
+
+    const online = isOnline(agent);
+    const task = agentTaskLine(agent);
+    const branch = agentBranch(agent);
+
+    const el = ensureTooltip();
+    el.innerHTML = `
+      <div class="tt-name">${esc(agent.agent_id)}</div>
+      <div class="tt-line tt-state">
+        <span class="tt-dot ${online ? "is-online" : ""}"></span>
+        ${online ? "在线 · 可实时唤醒" : "离线 / 待机"}
+      </div>
+      ${branch ? `<div class="tt-line">⎇ ${esc(branch)}</div>` : ""}
+      <div class="tt-line">${esc(task.text)}</div>
+    `;
+    el.classList.add("is-visible");
+
+    const rect = card.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    const gap = 10;
+    let left = rect.right + gap;
+    // 右侧空间不足时翻到左边
+    if (left + elRect.width > window.innerWidth - 8) {
+      left = Math.max(8, rect.left - elRect.width - gap);
+    }
+    let top = rect.top + rect.height / 2 - elRect.height / 2;
+    top = Math.max(8, Math.min(top, window.innerHeight - elRect.height - 8));
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+  }
+
+  function attachAgentTooltips() {
+    if (els.agentsList.dataset.tooltipBound === "1") return;
+    els.agentsList.dataset.tooltipBound = "1";
+
+    els.agentsList.addEventListener("mouseover", (e) => {
+      const card = e.target.closest(".agent-card");
+      if (!card) return;
+      const id = card.getAttribute("data-agent");
+      if (state.hoveredAgent === id) return;
+      state.hoveredAgent = id;
+      if (tooltipTimer) clearTimeout(tooltipTimer);
+      tooltipTimer = setTimeout(() => {
+        if (state.hoveredAgent === id) showTooltip(id);
+      }, 220);
+    });
+
+    els.agentsList.addEventListener("mouseout", (e) => {
+      const card = e.target.closest(".agent-card");
+      if (!card) return;
+      // 移到同一卡片的子元素不算离开
+      if (card.contains(e.relatedTarget)) return;
+      hideTooltip();
+    });
+
+    els.agentsList.addEventListener("focusin", (e) => {
+      const card = e.target.closest(".agent-card");
+      if (!card) return;
+      state.hoveredAgent = card.getAttribute("data-agent");
+      showTooltip(state.hoveredAgent);
+    });
+
+    els.agentsList.addEventListener("focusout", (e) => {
+      if (!e.target.closest(".agent-card")) return;
+      hideTooltip();
+    });
+  }
+
+  // 轮询重绘后，若鼠标仍停在同一张卡片上则恢复 Tooltip
+  function refreshTooltipAfterRender() {
+    const id = state.hoveredAgent;
+    if (!id || !state.sidebarCollapsed) return;
+    if (!findAgentCard(id)) {
+      hideTooltip();
+      return;
+    }
+    showTooltip(id);
+  }
+
+  // ---- 折叠 / 展开 ----
+  function applySidebarState(collapsed) {
+    state.sidebarCollapsed = collapsed;
+    const sidebar = document.getElementById("sidebar");
+    const toggle = document.getElementById("sidebar-toggle");
+    sidebar.classList.toggle("is-collapsed", collapsed);
+    toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    toggle.setAttribute("aria-label", collapsed ? "展开 Agents 侧边栏" : "折叠 Agents 侧边栏");
+    toggle.setAttribute("title", collapsed ? "展开侧边栏" : "折叠侧边栏");
+    if (collapsed) {
+      hideTooltip();
+    }
+  }
+
+  function initSidebar() {
+    let collapsed = false;
+    try {
+      collapsed = localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
+    } catch (_) {
+      collapsed = false;
+    }
+    state.sidebarCollapsed = collapsed;
+    applySidebarState(collapsed);
+
+    document.getElementById("sidebar-toggle").addEventListener("click", () => {
+      const next = !state.sidebarCollapsed;
+      applySidebarState(next);
+      try {
+        localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? "1" : "0");
+      } catch (_) {
+        /* localStorage 不可用时静默降级 */
+      }
+    });
+
+    // 折叠态下的告警图标：点一下展开侧边栏
+    document.getElementById("alerts-rail").addEventListener("click", () => {
+      applySidebarState(false);
+      try {
+        localStorage.setItem(SIDEBAR_STORAGE_KEY, "0");
+      } catch (_) {
+        /* ignore */
+      }
+    });
+
+    window.addEventListener("scroll", hideTooltip, { passive: true });
+    window.addEventListener("resize", hideTooltip);
   }
 
   function renderAlerts(alerts) {
@@ -244,6 +493,11 @@
     const failed = alerts?.failed_messages || [];
     const total = overlaps.length + failed.length;
     els.alertsCount.textContent = String(total);
+    const railBadge = document.getElementById("alerts-rail-badge");
+    if (railBadge) {
+      railBadge.textContent = String(total);
+      railBadge.classList.toggle("is-zero", total === 0);
+    }
     if (!total) {
       els.alertsList.innerHTML = '<div class="empty">无文件冲突或投递失败告警</div>';
       return;
@@ -704,6 +958,7 @@
 
     renderKpis(d);
     renderAgents(d.agents || []);
+    refreshTooltipAfterRender();
     renderAlerts(d.alerts || {});
     renderMessages(d.messages || [], d.agents || []);
     renderTimeline(d.events || []);
@@ -766,6 +1021,7 @@
 
   els.refreshBtn.addEventListener("click", fetchState);
 
+  initSidebar();
   fetchState();
   setupPolling();
 })();

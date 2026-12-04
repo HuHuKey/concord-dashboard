@@ -34,22 +34,54 @@
   <div id="error-banner" class="error-banner hidden" role="alert"></div>
 
   <main class="workspace">
-    <aside class="sidebar">
-      <section class="panel">
-        <div class="panel-head">
-          <h2>Agents</h2>
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-head">
+        <span class="sidebar-head-left">
+          <span class="sidebar-title">Agents</span>
           <span class="count mono" id="agents-count">0</span>
-        </div>
-        <div id="agents-list" class="agents-list"></div>
-      </section>
+        </span>
+        <button
+          type="button"
+          class="sidebar-toggle"
+          id="sidebar-toggle"
+          aria-expanded="true"
+          aria-controls="agents-list"
+          aria-label="折叠 Agents 侧边栏"
+          title="折叠侧边栏"
+        >
+          <svg class="icon-collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect width="18" height="18" x="3" y="3" rx="2"></rect>
+            <path d="M9 3v18"></path>
+            <path d="m16 15-3-3 3-3"></path>
+          </svg>
+          <svg class="icon-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect width="18" height="18" x="3" y="3" rx="2"></rect>
+            <path d="M9 3v18"></path>
+            <path d="m14 9 3 3-3 3"></path>
+          </svg>
+        </button>
+      </div>
 
-      <section class="panel">
-        <div class="panel-head">
-          <h2>Alerts</h2>
+      <div class="agents-scroll" id="agents-scroll">
+        <div id="agents-list" class="agents-list"></div>
+      </div>
+
+      <div class="alerts-block">
+        <div class="alerts-head">
+          <span class="sidebar-title">Alerts</span>
           <span class="count mono" id="alerts-count">0</span>
         </div>
         <div id="alerts-list" class="alerts-list"></div>
-      </section>
+        <button type="button" class="alerts-rail" id="alerts-rail" aria-label="展开侧边栏查看告警" title="展开侧边栏查看告警">
+          <span class="alerts-rail-inner">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10.268 21a2 2 0 0 0 3.464 0"></path>
+              <path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"></path>
+            </svg>
+            <span class="alerts-rail-badge is-zero" id="alerts-rail-badge">0</span>
+          </span>
+        </button>
+      </div>
     </aside>
 
     <section class="stage">
