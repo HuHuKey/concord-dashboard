@@ -15,6 +15,13 @@
     graphWindow: "24h",
     graphHop: 1,
     threadOrder: "asc",
+    graphCollapsed: readFlag("concord.graphCollapsed"),
+    graphTransform: { x: 0, y: 0, scale: 1 },
+    graphNodeOffsets: {}, // key: agentId, value: { dx, dy }
+    graphFitKey: "",
+    offlineExpanded: false,
+    drawerOpen: false,
+    expandedOverlaps: new Set(),
   };
 
   const els = {
@@ -46,6 +53,23 @@
     taskDetail: document.getElementById("task-detail"),
   };
 
+  // localStorage 可能不可用（隐私模式等），统一静默降级
+  function readFlag(key) {
+    try {
+      return localStorage.getItem(key) === "1";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function writeFlag(key, on) {
+    try {
+      localStorage.setItem(key, on ? "1" : "0");
+    } catch (_) {
+      /* 忽略 */
+    }
+  }
+
   function esc(val) {
     return String(val ?? "")
       .replaceAll("&", "&amp;")
@@ -67,6 +91,48 @@
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return iso;
     return d.toLocaleString("zh-CN", { hour12: false });
+  }
+
+  function pad2(n) {
+    return String(n).padStart(2, "0");
+  }
+
+  // YYYY-MM-DD HH:mm:ss（用于 title 提示）
+  function fmtFull(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    const date = d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+    const time = pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds());
+    return date + " " + time;
+  }
+
+  // MM-DD HH:mm（任务表更新时间）
+  function fmtShort(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  }
+
+  // 本地日期键，避免 toISOString 的 UTC 偏移导致跨天错位
+  function localDayKey(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+  }
+
+  function fmtDayLabel(iso) {
+    const key = localDayKey(iso);
+    if (!key) return "";
+    const now = new Date();
+    const today = now.getFullYear() + "-" + pad2(now.getMonth() + 1) + "-" + pad2(now.getDate());
+    const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    const yesterday = y.getFullYear() + "-" + pad2(y.getMonth() + 1) + "-" + pad2(y.getDate());
+    if (key === today) return "今天";
+    if (key === yesterday) return "昨天";
+    return key.replace(/-/g, "/");
   }
 
   function fmtAge(sec) {
@@ -152,6 +218,7 @@
 
   function switchTab(name) {
     state.activeTab = name;
+    if (name !== "tasks" && state.drawerOpen) closeDrawer();
     document.querySelectorAll(".tab").forEach((t) => {
       const active = t.getAttribute("data-tab") === name;
       t.classList.toggle("active", active);
@@ -162,9 +229,29 @@
     });
   }
 
+  // 任务是否在当前 Agent / 关键词筛选下可见
+  function taskVisibleUnderFilters(task) {
+    if (!task) return false;
+    if (state.selectedAgent) {
+      const owners = [task.agent_id, task.assigned_agent_id, task.owner].filter(Boolean);
+      if (!owners.includes(state.selectedAgent)) return false;
+    }
+    return matchesFilter(task);
+  }
+
+  // 跨筛选跳转：目标任务被当前筛选排除时先清掉冲突筛选，再切 tab、选中并打开抽屉
   function jumpToTask(taskId) {
+    const tasks = state.data?.tasks || [];
+    const target = tasks.find((t) => t.task_id === taskId);
+    if (target && !taskVisibleUnderFilters(target)) {
+      state.selectedAgent = null;
+      state.selectedPair = null;
+      state.filterText = "";
+      if (els.filterInput) els.filterInput.value = "";
+    }
     state.selectedTaskId = taskId;
     switchTab("tasks");
+    openDrawer();
     render();
   }
 
@@ -196,7 +283,7 @@
       </button>
       <button type="button" class="kpi-card ${overlaps ? "is-alerting" : ""}" data-jump="tasks">
         <span class="kpi-label">范围重叠告警</span>
-        <span class="kpi-value" style="color:${overlaps ? "var(--warn)" : "var(--ok)"}">${overlaps}</span>
+        <span class="kpi-value"${overlaps ? "" : ' style="color:var(--ok)"'}>${overlaps}</span>
         <span class="kpi-sub">${overlaps ? "存在同文件并发认领" : "当前无文件冲突"}</span>
       </button>
     `;
@@ -274,13 +361,13 @@
         </span>
         <span class="agent-body">
           <span class="agent-row1">
-            <span class="agent-name">${esc(agentShortName(agent.agent_id))}</span>
+            <span class="agent-name" title="${esc(agent.agent_id)}">${esc(agentShortName(agent.agent_id))}</span>
             <span class="agent-time">${esc(age)}</span>
           </span>
-          <span class="agent-row2 ${task.idle ? "is-idle" : ""}">${esc(task.text)}</span>
+          <span class="agent-row2 ${task.idle ? "is-idle" : ""}" title="${esc(task.text)}">${esc(task.text)}</span>
           ${
             branch
-              ? `<span class="agent-row3"><span class="agent-branch">⎇ ${esc(branch)}</span></span>`
+              ? `<span class="agent-row3"><span class="agent-branch" title="${esc(branch)}">⎇ ${esc(branch)}</span></span>`
               : ""
           }
         </span>
@@ -288,15 +375,21 @@
     `;
   }
 
-  function renderAgentGroup(label, agents) {
+  function renderAgentGroup(label, agents, opts = {}) {
     if (!agents.length) return "";
-    return `
-      <div class="agent-group">
-        <div class="agent-group-head">
+    const { collapsible = false, expanded = true } = opts;
+    const head = collapsible
+      ? `<button type="button" class="agent-group-head is-toggle" data-offline-toggle="1" aria-expanded="${expanded ? "true" : "false"}">
+          <span>${esc(label)} (${agents.length}) ${expanded ? "▾" : "▸"}</span>
+        </button>`
+      : `<div class="agent-group-head">
           <span>${esc(label)}</span>
           <span class="group-num">${agents.length}</span>
-        </div>
-        ${agents.map(renderAgentCard).join("")}
+        </div>`;
+    return `
+      <div class="agent-group${collapsible ? " is-collapsible" : ""}">
+        ${head}
+        ${collapsible && !expanded ? "" : agents.map(renderAgentCard).join("")}
       </div>
     `;
   }
@@ -314,8 +407,16 @@
 
     els.agentsList.innerHTML = [
       renderAgentGroup("在线", online),
-      renderAgentGroup("离线", offline),
+      renderAgentGroup("离线", offline, { collapsible: true, expanded: state.offlineExpanded }),
     ].join("");
+
+    const offlineToggle = els.agentsList.querySelector("[data-offline-toggle]");
+    if (offlineToggle) {
+      offlineToggle.addEventListener("click", () => {
+        state.offlineExpanded = !state.offlineExpanded;
+        renderAgents(agents);
+      });
+    }
 
     els.agentsList.querySelectorAll(".agent-card").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -531,6 +632,14 @@
 
   const GRAPH_WINDOW_MS = { "1h": 3.6e6, "24h": 8.64e7, "7d": 6.048e8, all: null };
   const GRAPH_MAX_PER_LAYER = 8;
+  const GRAPH_MIN_SCALE = 0.5;
+  const GRAPH_MAX_SCALE = 2.2;
+  const GRAPH_DRAG_THRESHOLD = 4;
+
+  // 当前布局与手势状态放模块级，避免 3s 轮询重绘时丢失
+  let graphLayout = null;
+  let graphInteraction = null;
+  let pendingFit = false;
 
   function graphWindowMs() {
     return GRAPH_WINDOW_MS[state.graphWindow] ?? null;
@@ -658,27 +767,32 @@
     });
   }
 
-  function renderInteractionGraph(messages, agents) {
+  // 焦点节点：禁止清除 Agent 筛选
+  function toggleNodeSelection(id) {
     const center = state.selectedAgent;
-    if (!center) {
-      renderGraphGuide(agents, messages);
-      return;
+    if (!center) return;
+    if (id === center) {
+      state.selectedAgent = null;
+      state.selectedPair = null;
+    } else {
+      const parts = [center, id].sort();
+      const pair = parts[0] + "⇄" + parts[1];
+      state.selectedPair = state.selectedPair === pair ? null : pair;
     }
+    render();
+  }
 
-    const ego = computeEgoGraph(messages, center);
-    const agentMap = new Map((agents || []).map((a) => [a.agent_id, a]));
+  function togglePair(pair) {
+    if (!pair) return;
+    state.selectedPair = state.selectedPair === pair ? null : pair;
+    render();
+  }
 
-    if (ego.hop1.length === 0) {
-      els.interactionGraph.innerHTML =
-        '<div class="graph-empty">该 Agent 在当前时间窗口内暂无跨端交互，试试切换到「全部」窗口。</div>';
-      return;
-    }
-
+  // 虚拟画布布局（不含用户拖拽偏移）
+  function layoutGraph(ego, center) {
     const width = 760;
     const r1 = 150;
     const r2 = 268;
-    // 高度随跳数收缩：1 跳只用内环，2 跳才需要外环空间；
-    // 单邻居水平排布时画布压到最小，避免大片空白
     const ringMax = state.graphHop >= 2 ? r2 : r1;
     const height =
       ego.hop1.length === 1 && state.graphHop === 1
@@ -689,12 +803,12 @@
     const pos = new Map();
     pos.set(center, { x: cx, y: cy, hop: 0 });
 
-    // 单邻居时水平排列更自然；多邻居用径向环
     if (ego.hop1.length === 1) {
       const span = Math.min(240, r1);
       pos.set(ego.hop1[0], { x: cx + span, y: cy, hop: 1 });
       ego.hop2.forEach((id, i) => {
-        const angle = (2 * Math.PI * i) / Math.max(1, ego.hop2.length) - Math.PI / 2 + Math.PI / Math.max(1, ego.hop2.length);
+        const n = Math.max(1, ego.hop2.length);
+        const angle = (2 * Math.PI * i) / n - Math.PI / 2 + Math.PI / n;
         pos.set(id, { x: cx + span + 130 * Math.cos(angle), y: cy + 130 * Math.sin(angle), hop: 2 });
       });
     } else {
@@ -703,41 +817,219 @@
         pos.set(id, { x: cx + r1 * Math.cos(angle), y: cy + r1 * Math.sin(angle), hop: 1 });
       });
       ego.hop2.forEach((id, i) => {
-        const angle = (2 * Math.PI * i) / Math.max(1, ego.hop2.length) - Math.PI / 2 + Math.PI / Math.max(1, ego.hop2.length);
+        const n = Math.max(1, ego.hop2.length);
+        const angle = (2 * Math.PI * i) / n - Math.PI / 2 + Math.PI / n;
         pos.set(id, { x: cx + r2 * Math.cos(angle), y: cy + r2 * Math.sin(angle), hop: 2 });
       });
     }
+    return { width, height, cx, cy, pos };
+  }
+
+  // 基础布局 + 用户拖拽偏移
+  function effectivePos(id) {
+    if (!graphLayout) return null;
+    const base = graphLayout.pos.get(id);
+    if (!base) return null;
+    const off = state.graphNodeOffsets[id];
+    return off ? { x: base.x + off.dx, y: base.y + off.dy, hop: base.hop } : base;
+  }
+
+  function edgePathD(p1, p2, cx, cy) {
+    const mx = (p1.x + p2.x) / 2;
+    const my = (p1.y + p2.y) / 2;
+    const cxm = (mx + cx) / 2;
+    const cym = (my + cy) / 2;
+    const ctrlX = mx + (cxm - mx) * 0.18;
+    const ctrlY = my + (cym - my) * 0.18;
+    return (
+      "M " + p1.x.toFixed(1) + " " + p1.y.toFixed(1) +
+      " Q " + ctrlX.toFixed(1) + " " + ctrlY.toFixed(1) +
+      " " + p2.x.toFixed(1) + " " + p2.y.toFixed(1)
+    );
+  }
+
+  function applyGraphTransform() {
+    const vp = els.interactionGraph.querySelector("#graph-viewport");
+    if (!vp) return;
+    const t = state.graphTransform;
+    vp.setAttribute(
+      "transform",
+      "translate(" + t.x.toFixed(1) + ", " + t.y.toFixed(1) + ") scale(" + t.scale.toFixed(3) + ")"
+    );
+  }
+
+  // 仅改写坐标，不重建 DOM（拖拽时高频调用）
+  function paintGraphPositions() {
+    if (!graphLayout) return;
+    const cx = graphLayout.cx;
+    const cy = graphLayout.cy;
+    els.interactionGraph.querySelectorAll(".graph-node").forEach((el) => {
+      const p = effectivePos(el.getAttribute("data-agent"));
+      if (!p) return;
+      const w = Number(el.getAttribute("data-w")) || 118;
+      el.setAttribute("transform", "translate(" + (p.x - w / 2).toFixed(1) + ", " + (p.y - 19).toFixed(1) + ")");
+    });
+    els.interactionGraph.querySelectorAll(".graph-edge").forEach((el) => {
+      const p1 = effectivePos(el.getAttribute("data-a"));
+      const p2 = effectivePos(el.getAttribute("data-b"));
+      if (!p1 || !p2) return;
+      const path = el.querySelector(".graph-edge-path");
+      if (path) path.setAttribute("d", edgePathD(p1, p2, cx, cy));
+      const cnt = el.querySelector(".graph-edge-count");
+      if (cnt) {
+        cnt.setAttribute(
+          "transform",
+          "translate(" + ((p1.x + p2.x) / 2).toFixed(1) + ", " + ((p1.y + p2.y) / 2).toFixed(1) + ")"
+        );
+      }
+    });
+  }
+
+  function clampScale(s) {
+    return Math.max(GRAPH_MIN_SCALE, Math.min(GRAPH_MAX_SCALE, s));
+  }
+
+  // 以 (mx, my) 为锚点缩放，保持鼠标下的图元不动
+  function zoomAt(mx, my, factor) {
+    const t = state.graphTransform;
+    const ns = clampScale(t.scale * factor);
+    const ux = (mx - t.x) / t.scale;
+    const uy = (my - t.y) / t.scale;
+    t.x = mx - ux * ns;
+    t.y = my - uy * ns;
+    t.scale = ns;
+    applyGraphTransform();
+  }
+
+  function fitGraphToView() {
+    if (!graphLayout) return false;
+    const wrap = els.interactionGraph;
+    const cw = wrap.clientWidth;
+    const ch = wrap.clientHeight;
+    if (!cw || !ch) return false;
+    const scale = clampScale(Math.min(cw / graphLayout.width, ch / graphLayout.height) * 0.92);
+    state.graphTransform = {
+      scale: scale,
+      x: (cw - graphLayout.width * scale) / 2,
+      y: (ch - graphLayout.height * scale) / 2,
+    };
+    applyGraphTransform();
+    return true;
+  }
+
+  function renderGraphSummary(agents, messages) {
+    const el = document.getElementById("graph-summary");
+    if (!el) return;
+    if (state.selectedAgent) {
+      el.innerHTML = "<span>当前：<strong>" + esc(agentShortName(state.selectedAgent)) + "</strong></span>";
+      return;
+    }
+    const recent = new Map();
+    for (const m of messages) {
+      for (const id of [m.sender_agent_id, m.recipient_agent_id]) {
+        if (!id) continue;
+        const ts = new Date(m.created_at || 0).getTime() || 0;
+        recent.set(id, Math.max(recent.get(id) ?? 0, ts));
+      }
+    }
+    const top = [...recent.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+    if (!top.length) {
+      el.innerHTML = "<span>未选择 Agent</span>";
+      return;
+    }
+    el.innerHTML = top
+      .map((entry) => {
+        const id = entry[0];
+        return (
+          '<button type="button" class="graph-summary-chip" data-agent="' + esc(id) + '">' +
+          agentIconHtml(id) +
+          "<span>" + esc(agentShortName(id)) + "</span></button>"
+        );
+      })
+      .join("");
+  }
+
+  function applyGraphCollapsed() {
+    const panel = document.getElementById("topology-panel");
+    const btn = document.getElementById("toggle-graph-btn");
+    if (!panel || !btn) return;
+    panel.classList.toggle("is-collapsed", state.graphCollapsed);
+    btn.textContent = state.graphCollapsed ? "展开拓扑" : "收起拓扑";
+    btn.setAttribute("aria-expanded", state.graphCollapsed ? "false" : "true");
+  }
+
+  function renderInteractionGraph(messages, agents) {
+    const panel = document.getElementById("topology-panel");
+    if (panel) panel.classList.toggle("is-empty", !state.selectedAgent);
+    applyGraphCollapsed();
+    renderGraphSummary(agents, messages);
+
+    // 手势进行中不重绘，避免 3s 轮询打断拖拽 / 平移
+    if (graphInteraction) return;
+
+    const center = state.selectedAgent;
+    if (!center) {
+      graphLayout = null;
+      renderGraphGuide(agents, messages);
+      return;
+    }
+
+    const ego = computeEgoGraph(messages, center);
+    const agentMap = new Map((agents || []).map((a) => [a.agent_id, a]));
+
+    if (ego.hop1.length === 0) {
+      graphLayout = null;
+      els.interactionGraph.innerHTML =
+        '<div class="graph-empty">该 Agent 在当前时间窗口内暂无跨端交互，试试切换到「全部」窗口。</div>';
+      return;
+    }
+
+    graphLayout = layoutGraph(ego, center);
+
+    // 仅在中心 / 窗口 / 跳数变化时重新适配；轮询不改变 key，故保留用户平移缩放
+    const fitKey = center + "|" + state.graphWindow + "|" + state.graphHop;
+    if (state.graphFitKey !== fitKey) {
+      state.graphFitKey = fitKey;
+      state.graphNodeOffsets = {};
+      state.graphTransform = { x: 0, y: 0, scale: 1 };
+      pendingFit = true;
+    }
+
+    const cx = graphLayout.cx;
+    const cy = graphLayout.cy;
+    const t = state.graphTransform;
 
     const edgeSvg = ego.edges
       .map((e) => {
-        const p1 = pos.get(e.a);
-        const p2 = pos.get(e.b);
+        const p1 = effectivePos(e.a);
+        const p2 = effectivePos(e.b);
         if (!p1 || !p2) return "";
         const isSelfPair = state.selectedPair === e.pair;
         const dimmed = state.selectedPair && !isSelfPair ? 0.3 : 1;
         const mx = (p1.x + p2.x) / 2;
         const my = (p1.y + p2.y) / 2;
-        const cxm = (mx + cx) / 2;
-        const cym = (my + cy) / 2;
-        const ctrlX = mx + (cxm - mx) * 0.18;
-        const ctrlY = my + (cym - my) * 0.18;
         const pillW = e.count >= 10 ? 26 : 18;
-        return `
-          <g class="graph-edge ${isSelfPair ? "selected" : ""}" data-pair="${esc(e.pair)}" style="opacity:${dimmed}">
-            <path d="M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} Q ${ctrlX.toFixed(1)} ${ctrlY.toFixed(1)} ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}"
-              fill="none" stroke="${isSelfPair ? "var(--accent)" : "#94a3b8"}" stroke-width="1.5" marker-end="url(#graph-arrow)" />
-            <g class="graph-edge-count">
-              <rect x="${(mx - pillW / 2).toFixed(1)}" y="${(my - 8).toFixed(1)}" width="${pillW}" height="16" rx="8" fill="#ffffff" stroke="rgba(15,23,42,0.1)" />
-              <text x="${mx.toFixed(1)}" y="${(my + 4).toFixed(1)}" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" font-weight="600" fill="#0f172a">${e.count}</text>
-            </g>
-          </g>
-        `;
+        return (
+          '<g class="graph-edge' + (isSelfPair ? " selected" : "") + '"' +
+          ' data-pair="' + esc(e.pair) + '" data-a="' + esc(e.a) + '" data-b="' + esc(e.b) + '"' +
+          ' style="opacity:' + dimmed + '">' +
+          '<path class="graph-edge-path" d="' + edgePathD(p1, p2, cx, cy) + '"' +
+          ' fill="none" stroke="' + (isSelfPair ? "var(--accent)" : "#94a3b8") + '"' +
+          ' stroke-width="1.5" marker-end="url(#graph-arrow)" />' +
+          '<g class="graph-edge-count" transform="translate(' + mx.toFixed(1) + ", " + my.toFixed(1) + ')">' +
+          '<rect x="' + (-pillW / 2).toFixed(1) + '" y="-8" width="' + pillW + '" height="16" rx="8"' +
+          ' fill="#ffffff" stroke="rgba(15,23,42,0.1)" />' +
+          '<text x="0" y="4" text-anchor="middle" font-family="ui-monospace, monospace"' +
+          ' font-size="10.5" font-weight="600" fill="#0f172a">' + e.count + "</text>" +
+          "</g></g>"
+        );
       })
       .join("");
 
     const nodeSvg = ego.nodes
       .map((id) => {
-        const { x, y, hop } = pos.get(id);
+        const p = effectivePos(id);
+        if (!p) return "";
         const info = agentMap.get(id);
         const live = info ? isOnline(info) : false;
         const isCenter = id === center;
@@ -748,62 +1040,198 @@
         const cls = [
           "graph-node",
           isCenter ? "is-center" : "",
-          hop === 2 ? "is-hop2" : "",
+          p.hop === 2 ? "is-hop2" : "",
           state.selectedPair && !isCenter ? "is-dim" : "",
         ]
           .filter(Boolean)
           .join(" ");
-
-        return `
-          <g class="${cls}" data-agent="${esc(id)}" transform="translate(${(x - boxW / 2).toFixed(1)}, ${(y - 19).toFixed(1)})">
-            <rect width="${boxW}" height="38" rx="10" fill="#ffffff" stroke="${isCenter ? "#3b82f6" : "rgba(15,23,42,0.1)"}" stroke-width="${isCenter ? 2 : 1}" />
-            <circle cx="15" cy="19" r="4" fill="${live ? "var(--status-online)" : "var(--status-offline)"}" />
-            ${iconSlug ? `<image href="/icons/lobe/${iconSlug}-color.svg" x="24" y="10" width="18" height="18" />` : ""}
-            <text x="46" y="24" font-family="var(--font-sans)" font-size="12" font-weight="600" fill="#0f172a">${esc(label)}</text>
-            ${isCenter ? `<text x="${boxW / 2}" y="${38 + 12}" text-anchor="middle" font-family="var(--font-sans)" font-size="10.5" font-weight="600" fill="#3b82f6">中心</text>` : ""}
-          </g>
-        `;
+        return (
+          '<g class="' + cls + '" data-agent="' + esc(id) + '" data-w="' + boxW + '"' +
+          ' transform="translate(' + (p.x - boxW / 2).toFixed(1) + ", " + (p.y - 19).toFixed(1) + ')">' +
+          '<rect width="' + boxW + '" height="38" rx="10" fill="#ffffff" stroke="' +
+          (isCenter ? "#3b82f6" : "rgba(15,23,42,0.1)") + '" stroke-width="' + (isCenter ? 2 : 1) + '" />' +
+          '<circle cx="15" cy="19" r="4" fill="' +
+          (live ? "var(--status-online)" : "var(--status-offline)") + '" />' +
+          (iconSlug
+            ? '<image href="/icons/lobe/' + iconSlug + '-color.svg" x="24" y="10" width="18" height="18" />'
+            : "") +
+          '<text x="46" y="24" font-family="var(--font-sans)" font-size="12" font-weight="600" fill="#0f172a">' +
+          esc(label) + "</text>" +
+          (isCenter
+            ? '<text x="' + boxW / 2 + '" y="50" text-anchor="middle" font-family="var(--font-sans)"' +
+              ' font-size="10.5" font-weight="600" fill="#3b82f6">中心</text>'
+            : "") +
+          "</g>"
+        );
       })
       .join("");
 
-    els.interactionGraph.innerHTML = `
-      <svg class="graph-svg" style="--graph-render-w:${width}px" viewBox="0 0 ${width} ${height}" role="img" aria-label="以 ${esc(agentShortName(center))} 为中心的协作拓扑">
-        <defs>
-          <marker id="graph-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-            <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8" />
-          </marker>
-        </defs>
-        ${edgeSvg}
-        ${nodeSvg}
-      </svg>
-      ${
-        ego.truncated
-          ? `<div class="graph-truncated">同层邻居 ${ego.truncated} 个已按最近交互时间截断，仅展示 Top ${GRAPH_MAX_PER_LAYER}</div>`
-          : ""
-      }
-    `;
+    els.interactionGraph.innerHTML =
+      '<svg class="graph-svg" width="100%" height="100%" role="img" aria-label="以 ' +
+      esc(agentShortName(center)) + ' 为中心的协作拓扑">' +
+      '<defs><marker id="graph-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6"' +
+      ' orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8" /></marker></defs>' +
+      '<g id="graph-viewport" transform="translate(' + t.x.toFixed(1) + ", " + t.y.toFixed(1) +
+      ") scale(" + t.scale.toFixed(3) + ')">' +
+      edgeSvg + nodeSvg +
+      "</g></svg>" +
+      (ego.truncated
+        ? '<div class="graph-truncated">同层邻居 ' + ego.truncated +
+          " 个已按最近交互时间截断，仅展示 Top " + GRAPH_MAX_PER_LAYER + "</div>"
+        : "") +
+      '<div class="graph-zoom" role="group" aria-label="画布缩放">' +
+      '<button type="button" data-zoom="in" title="放大">+</button>' +
+      '<button type="button" data-zoom="out" title="缩小">−</button>' +
+      '<button type="button" data-zoom="reset" title="复位">复位</button>' +
+      "</div>";
 
-    els.interactionGraph.querySelectorAll(".graph-node").forEach((el) => {
-      el.addEventListener("click", () => {
-        const id = el.getAttribute("data-agent");
-        if (id === center) {
-          state.selectedAgent = null;
-          state.selectedPair = null;
-        } else {
-          const [p1, p2] = [center, id].sort();
-          const pair = `${p1}⇄${p2}`;
-          state.selectedPair = state.selectedPair === pair ? null : pair;
-        }
-        render();
-      });
+    if (pendingFit && fitGraphToView()) pendingFit = false;
+  }
+
+  // 画布手势：空白处平移、节点拖拽、滚轮缩放；未超过阈值才按点击筛选处理
+  function initGraphCanvas() {
+    const wrap = els.interactionGraph;
+    if (!wrap || wrap.dataset.canvasBound === "1") return;
+    wrap.dataset.canvasBound = "1";
+
+    wrap.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest(".graph-zoom")) return;
+      if (!wrap.querySelector("#graph-viewport")) return;
+
+      const nodeEl = e.target.closest(".graph-node");
+      const edgeEl = e.target.closest(".graph-edge");
+      if (nodeEl) {
+        const id = nodeEl.getAttribute("data-agent");
+        const off = state.graphNodeOffsets[id] || { dx: 0, dy: 0 };
+        graphInteraction = {
+          mode: "node",
+          id: id,
+          startX: e.clientX,
+          startY: e.clientY,
+          baseDx: off.dx,
+          baseDy: off.dy,
+          moved: false,
+          pointerId: e.pointerId,
+        };
+      } else if (edgeEl) {
+        graphInteraction = {
+          mode: "edge",
+          pair: edgeEl.getAttribute("data-pair"),
+          startX: e.clientX,
+          startY: e.clientY,
+          moved: false,
+          pointerId: e.pointerId,
+        };
+      } else {
+        const tr = state.graphTransform;
+        graphInteraction = {
+          mode: "pan",
+          startX: e.clientX,
+          startY: e.clientY,
+          baseX: tr.x,
+          baseY: tr.y,
+          moved: false,
+          pointerId: e.pointerId,
+        };
+        wrap.classList.add("is-panning");
+      }
+      try {
+        wrap.setPointerCapture(e.pointerId);
+      } catch (_) {
+        /* 某些环境不支持指针捕获 */
+      }
     });
 
-    els.interactionGraph.querySelectorAll(".graph-edge").forEach((el) => {
-      el.addEventListener("click", () => {
-        const pair = el.getAttribute("data-pair");
-        state.selectedPair = state.selectedPair === pair ? null : pair;
-        render();
-      });
+    wrap.addEventListener("pointermove", (e) => {
+      const g = graphInteraction;
+      if (!g || g.pointerId !== e.pointerId) return;
+      const dx = e.clientX - g.startX;
+      const dy = e.clientY - g.startY;
+      if (!g.moved && Math.hypot(dx, dy) <= GRAPH_DRAG_THRESHOLD) return;
+      g.moved = true;
+
+      if (g.mode === "pan") {
+        state.graphTransform.x = g.baseX + dx;
+        state.graphTransform.y = g.baseY + dy;
+        applyGraphTransform();
+      } else if (g.mode === "node") {
+        const s = state.graphTransform.scale || 1;
+        state.graphNodeOffsets[g.id] = { dx: g.baseDx + dx / s, dy: g.baseDy + dy / s };
+        paintGraphPositions();
+      }
+    });
+
+    const cleanup = (e) => {
+      graphInteraction = null;
+      wrap.classList.remove("is-panning");
+      try {
+        wrap.releasePointerCapture(e.pointerId);
+      } catch (_) {
+        /* ignore */
+      }
+    };
+
+    // 只有正常抬起且未超过阈值才算点击；被浏览器接管的取消手势（移动端纵向滚动）不触发筛选
+    wrap.addEventListener("pointerup", (e) => {
+      const g = graphInteraction;
+      if (!g) return;
+      cleanup(e);
+      if (g.moved) return;
+      if (g.mode === "node") toggleNodeSelection(g.id);
+      else if (g.mode === "edge") togglePair(g.pair);
+    });
+    wrap.addEventListener("pointercancel", cleanup);
+
+    wrap.addEventListener(
+      "wheel",
+      (e) => {
+        if (!wrap.querySelector("#graph-viewport")) return;
+        e.preventDefault();
+        const rect = wrap.getBoundingClientRect();
+        zoomAt(e.clientX - rect.left, e.clientY - rect.top, e.deltaY < 0 ? 1.1 : 1 / 1.1);
+      },
+      { passive: false }
+    );
+
+    wrap.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-zoom]");
+      if (!btn) return;
+      const kind = btn.getAttribute("data-zoom");
+      if (kind === "reset") {
+        state.graphNodeOffsets = {};
+        state.graphTransform = { x: 0, y: 0, scale: 1 };
+        pendingFit = false;
+        fitGraphToView();
+        paintGraphPositions();
+      } else {
+        zoomAt((wrap.clientWidth || 0) / 2, (wrap.clientHeight || 0) / 2, kind === "in" ? 1.2 : 1 / 1.2);
+      }
+    });
+  }
+
+  function initGraphCollapse() {
+    const btn = document.getElementById("toggle-graph-btn");
+    if (!btn) return;
+    btn.addEventListener("click", () => {
+      state.graphCollapsed = !state.graphCollapsed;
+      writeFlag("concord.graphCollapsed", state.graphCollapsed);
+      if (!state.graphCollapsed) pendingFit = true;
+      applyGraphCollapsed();
+      render();
+    });
+    applyGraphCollapsed();
+  }
+
+  function initGraphSummary() {
+    const el = document.getElementById("graph-summary");
+    if (!el) return;
+    el.addEventListener("click", (e) => {
+      const chip = e.target.closest(".graph-summary-chip");
+      if (!chip) return;
+      state.selectedAgent = chip.getAttribute("data-agent");
+      state.selectedPair = null;
+      render();
     });
   }
 
@@ -879,6 +1307,16 @@
     });
   }
 
+  // 段落化：空行分段，段间距交给 CSS（8px）
+  function renderParagraphs(text) {
+    const raw = String(text ?? "");
+    if (!raw.trim()) return '<span class="hint">无</span>';
+    return raw
+      .split(/\n{2,}/)
+      .map((block) => "<p>" + inlineCode(block).replace(/\n/g, "<br />") + "</p>")
+      .join("");
+  }
+
   // 行内代码 / 路径转成等宽浅灰徽章
   function inlineCode(text) {
     return esc(text).replace(
@@ -934,7 +1372,7 @@
                 }</div>`
               : ""
           }
-          <div class="chat-content ${isLong && !expanded ? "collapsed" : ""}">${inlineCode(raw)}</div>
+          <div class="chat-content ${isLong && !expanded ? "collapsed" : ""}">${renderParagraphs(raw)}</div>
           ${
             isLong
               ? `<button type="button" class="expand-btn" data-expand="${esc(m.message_id)}">${
@@ -970,6 +1408,95 @@
     return map[tool] || tool;
   }
 
+  // 事件本身没有 agent 字段，用 task_id 反查任务负责人作为执行者
+  function taskAgentMap() {
+    const tasks = state.data?.tasks || [];
+    return new Map(tasks.map((t) => [t.task_id, t.assigned_agent_id || t.agent_id || ""]));
+  }
+
+  function eventOverlapCount(ev) {
+    const m = /^(\d+)\s+overlap/i.exec(String(ev.detail || "").trim());
+    return m ? Number(m[1]) : 0;
+  }
+
+  function overlapItemHtml(o) {
+    const owners = (o.tasks || []).map((t) => t.task_id + " (" + t.agent_id + ")").join(" vs ");
+    return (
+      '<div class="stream-overlap-item"><span class="mono">' + esc(o.path) + "</span>" +
+      '<div class="stream-overlap-owners">' + esc(owners) + "</div></div>"
+    );
+  }
+
+  function renderStreamItem(ev, actorMap) {
+    const kind = classifyEvent(ev);
+    const hasOverlap = eventOverlapCount(ev) > 0;
+    const nodeClass = hasOverlap ? "node-warn" : "node-" + kind;
+    const actor = actorMap.get(ev.task_id) || "";
+    const status = String(ev.status || "");
+    const isBad = ["failed", "error", "declined", "warning"].includes(status);
+    const expanded = state.expandedOverlaps.has(String(ev.id));
+
+    // 正常事件不再重复绿色 success 徽章；仅失败 / 警告 / overlap 才提示
+    let badgeHtml = "";
+    if (hasOverlap) {
+      badgeHtml = '<span class="badge badge-failed">overlap</span>';
+    } else if (isBad) {
+      badgeHtml = '<span class="badge badge-failed">' + esc(status) + "</span>";
+    }
+
+    let overlapHtml = "";
+    if (hasOverlap) {
+      const declared = eventOverlapCount(ev);
+      const allOverlaps = state.data?.alerts?.overlaps || [];
+      const related = allOverlaps.filter((o) => (o.tasks || []).some((t) => t.task_id === ev.task_id));
+      // 事件里的 N 是认领当时的历史计数，当前告警未必仍有 N 条；
+      // 标题直接写明可展开条数，避免「N overlap(s)」与明细条数对不上
+      const label = related.length
+        ? "⚠ " + esc(ev.detail) + " · 本任务当前 " + related.length + " 条明细"
+        : "⚠ " + esc(ev.detail) + " · 本任务当前无明细";
+      overlapHtml =
+        '<button type="button" class="stream-overlap-toggle" data-overlap-toggle="' + esc(String(ev.id)) + '"' +
+        ' aria-expanded="' + (expanded ? "true" : "false") + '">' + label +
+        (expanded ? " ▾" : " ▸") + "</button>";
+      if (expanded) {
+        overlapHtml += '<div class="stream-overlap-list">';
+        if (related.length) {
+          overlapHtml += related.map(overlapItemHtml).join("");
+        } else {
+          overlapHtml +=
+            '<div class="stream-overlap-owners">该事件记录 ' + declared + " 处重叠，当前告警中已无本任务的重叠明细" +
+            (allOverlaps.length ? "；以下为全局当前重叠告警 " + allOverlaps.length + " 条：" : "。") + "</div>";
+          if (allOverlaps.length) overlapHtml += allOverlaps.map(overlapItemHtml).join("");
+        }
+        if (ev.task_id) {
+          overlapHtml +=
+            '<button type="button" class="task-link mono" data-jump-task="' + esc(ev.task_id) + '">查看任务 ' +
+            esc(ev.task_id) + "</button>";
+        }
+        overlapHtml += "</div>";
+      }
+    }
+
+    return (
+      '<div class="stream-item">' +
+      '<div class="stream-time mono">' + esc(fmtTime(ev.created_at)) + "</div>" +
+      '<div class="stream-rail"><span class="stream-node ' + nodeClass + '"></span><span class="stream-line"></span></div>' +
+      '<div class="stream-card">' +
+      '<div class="stream-card-head"><div>' +
+      (actor
+        ? '<span class="stream-actor" title="' + esc(actor) + '">' + agentIconHtml(actor) + esc(agentShortName(actor)) + "</span>"
+        : "") +
+      "<strong>" + esc(toolLabel(ev.tool)) + "</strong>" +
+      '<span class="mono hint">(' + esc(ev.tool) + ")</span>" +
+      (ev.task_id
+        ? ' · <button type="button" class="task-link mono" data-jump-task="' + esc(ev.task_id) + '">' + esc(ev.task_id) + "</button>"
+        : "") +
+      "</div>" + badgeHtml + "</div>" +
+      (hasOverlap ? overlapHtml : ev.detail ? '<div class="hint">' + esc(ev.detail) + "</div>" : "") +
+      "</div></div>"
+    );
+  }
+
   function renderTimeline(events) {
     const filtered = events.filter((ev) => {
       if (state.activityKind !== "all" && classifyEvent(ev) !== state.activityKind) return false;
@@ -982,51 +1509,34 @@
       return;
     }
 
-    els.timelineList.innerHTML = filtered
-      .map((ev) => {
-        const kind = classifyEvent(ev);
-        const hasOverlap = (ev.detail || "").includes("overlap") && !String(ev.detail).startsWith("0 ");
-        const nodeClass = hasOverlap ? "node-warn" : `node-${kind}`;
-        return `
-          <div class="stream-item">
-            <div class="stream-time mono">${esc(fmtTime(ev.created_at))}</div>
-            <div class="stream-rail">
-              <span class="stream-node ${nodeClass}"></span>
-              <span class="stream-line"></span>
-            </div>
-            <div class="stream-card">
-              <div class="stream-card-head">
-                <div>
-                  <strong>${esc(toolLabel(ev.tool))}</strong>
-                  <span class="mono hint">(${esc(ev.tool)})</span>
-                  ${
-                    ev.task_id
-                      ? ` · <button type="button" class="task-link mono" data-jump-task="${esc(ev.task_id)}">${esc(ev.task_id)}</button>`
-                      : ""
-                  }
-                </div>
-                <span class="badge ${badgeClass(ev.status)}">${esc(ev.status)}</span>
-              </div>
-              ${ev.detail ? `<div class="${hasOverlap ? "alert-warn" : "hint"}">${esc(ev.detail)}</div>` : ""}
-            </div>
-          </div>
-        `;
-      })
-      .join("");
+    const actorMap = taskAgentMap();
+    const blocks = [];
+    let prevDay = null;
+    for (const ev of filtered) {
+      const dk = localDayKey(ev.created_at);
+      if (dk && dk !== prevDay) {
+        blocks.push('<div class="stream-day">' + esc(fmtDayLabel(ev.created_at)) + "</div>");
+        prevDay = dk;
+      }
+      blocks.push(renderStreamItem(ev, actorMap));
+    }
+    els.timelineList.innerHTML = blocks.join("");
 
     els.timelineList.querySelectorAll("[data-jump-task]").forEach((btn) => {
       btn.addEventListener("click", () => jumpToTask(btn.getAttribute("data-jump-task")));
     });
+    els.timelineList.querySelectorAll("[data-overlap-toggle]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-overlap-toggle");
+        if (state.expandedOverlaps.has(id)) state.expandedOverlaps.delete(id);
+        else state.expandedOverlaps.add(id);
+        renderTimeline(state.data?.events || []);
+      });
+    });
   }
 
   function renderTasks(tasks) {
-    const filtered = tasks.filter((t) => {
-      if (state.selectedAgent) {
-        const owners = [t.agent_id, t.assigned_agent_id, t.owner].filter(Boolean);
-        if (!owners.includes(state.selectedAgent)) return false;
-      }
-      return matchesFilter(t);
-    });
+    const filtered = tasks.filter(taskVisibleUnderFilters);
     els.tabTasksCount.textContent = String(filtered.length);
 
     if (!filtered.length) {
@@ -1060,10 +1570,10 @@
                 <tr class="task-row ${sel}" tabindex="0" data-task="${esc(t.task_id)}">
                   <td><span class="badge ${badgeClass(t.status)}">${esc(t.status)}</span></td>
                   <td class="mono">${esc(t.task_id)} <span class="hint">v${esc(t.version)}</span></td>
-                  <td>${esc(t.title)}</td>
-                  <td class="mono">${agentIconHtml(owner)}${esc(owner)}</td>
-                  <td class="mono">${esc(t.branch || "—")}</td>
-                  <td class="mono">${esc(fmtTime(t.updated_at))}</td>
+                  <td title="${esc(t.title)}">${esc(t.title)}</td>
+                  <td class="mono" title="${esc(owner)}">${agentIconHtml(owner)}${esc(owner)}</td>
+                  <td class="mono" title="${esc(t.branch || "")}">${esc(t.branch || "—")}</td>
+                  <td class="mono task-time" title="${esc(fmtFull(t.updated_at))}">${esc(fmtShort(t.updated_at))}</td>
                 </tr>
               `;
             })
@@ -1075,6 +1585,7 @@
     els.tasksTableWrap.querySelectorAll(".task-row").forEach((row) => {
       const select = () => {
         state.selectedTaskId = row.getAttribute("data-task");
+        openDrawer();
         renderTasks(tasks);
       };
       row.addEventListener("click", select);
@@ -1123,7 +1634,7 @@
               </div>
               <span class="mono hint">${esc(fmtDateTime(h.created_at))}</span>
             </div>
-            <div><div class="kv-label">变更摘要</div><div>${esc(h.what_changed)}</div></div>
+            <div><div class="kv-label">变更摘要</div><div class="detail-summary">${renderParagraphs(h.what_changed)}</div></div>
             <div><div class="kv-label">已改文件</div>${renderChips(h.changed_files)}</div>
             <div><div class="kv-label">已运行测试</div>${renderBullets(h.tests_run)}</div>
             <div><div class="kv-label">已知风险</div>${renderBullets(h.known_risks)}</div>
@@ -1162,6 +1673,44 @@
       <div><div class="kv-label">Handoffs / 交接记录</div>${handoffsHtml}</div>
       <div><div class="kv-label">进度更新（Updates）</div>${updatesHtml}</div>
     `;
+  }
+
+  // 窄屏抽屉是全屏的，锁住背景滚动防止滚动穿透
+  function isNarrowScreen() {
+    return window.matchMedia("(max-width: 640px)").matches;
+  }
+
+  function syncBodyScrollLock() {
+    document.body.style.overflow = state.drawerOpen && isNarrowScreen() ? "hidden" : "";
+  }
+
+  function applyDrawerState() {
+    const drawer = document.getElementById("task-drawer");
+    if (!drawer) return;
+    drawer.classList.toggle("is-open", state.drawerOpen);
+    drawer.setAttribute("aria-hidden", state.drawerOpen ? "false" : "true");
+    syncBodyScrollLock();
+  }
+
+  function openDrawer() {
+    state.drawerOpen = true;
+    applyDrawerState();
+  }
+
+  function closeDrawer() {
+    state.drawerOpen = false;
+    applyDrawerState();
+  }
+
+  function initDrawer() {
+    const closeBtn = document.getElementById("detail-close-btn");
+    if (closeBtn) closeBtn.addEventListener("click", closeDrawer);
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && state.drawerOpen) closeDrawer();
+    });
+    // 视口变宽后抽屉不再是全屏，需解除背景锁
+    window.addEventListener("resize", syncBodyScrollLock);
+    applyDrawerState();
   }
 
   function render() {
@@ -1283,7 +1832,11 @@
 
   initSidebar();
   initGraphControls();
+  initGraphCanvas();
+  initGraphCollapse();
+  initGraphSummary();
   initThreadSort();
+  initDrawer();
 
   fetchState();
   setupPolling();

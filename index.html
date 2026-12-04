@@ -18,7 +18,7 @@
         id="filter-input"
         class="filter-input"
         type="search"
-        placeholder="筛选 Agent / 任务 / 分支 / 消息…"
+        placeholder="搜索 Agent、任务或分支…"
         aria-label="筛选"
       >
       <button id="clear-agent-btn" class="btn btn-ghost hidden" type="button">清除筛选</button>
@@ -100,9 +100,10 @@
       </nav>
 
       <div id="view-interactions" class="tab-panel active">
-        <div class="panel">
+        <div class="panel" id="topology-panel">
           <div class="panel-head">
             <h2>协作交互拓扑</h2>
+            <span class="graph-summary" id="graph-summary"></span>
             <div class="head-actions">
               <div class="graph-controls" id="graph-controls">
                 <span class="graph-control-label">窗口</span>
@@ -119,9 +120,16 @@
                 </div>
               </div>
               <button id="clear-pair-btn" class="btn btn-sm btn-ghost hidden" type="button">显示全部对话</button>
+              <button id="toggle-graph-btn" class="btn btn-sm btn-ghost" type="button" aria-expanded="true">收起拓扑</button>
             </div>
           </div>
-          <div id="interaction-graph" class="graph-wrap"></div>
+          <div id="interaction-graph" class="graph-wrap">
+            <div class="graph-skeleton" aria-hidden="true">
+              <span class="graph-skeleton-pill"></span>
+              <span class="graph-skeleton-line"></span>
+              <span class="graph-skeleton-pill"></span>
+            </div>
+          </div>
         </div>
 
         <div class="panel">
@@ -163,13 +171,14 @@
           <div id="tasks-table-wrap" class="table-wrap"></div>
         </div>
 
-        <div class="panel detail-panel">
+        <aside class="panel detail-panel" id="task-drawer" aria-hidden="true" aria-label="任务详情">
           <div class="panel-head">
             <h2 id="detail-title">Task Context</h2>
             <span class="mono hint" id="detail-subtitle">请选择上方任务</span>
+            <button id="detail-close-btn" class="btn btn-sm btn-ghost" type="button" aria-label="关闭任务详情">× 关闭</button>
           </div>
           <div id="task-detail" class="task-detail"></div>
-        </div>
+        </aside>
       </div>
     </section>
   </main>
