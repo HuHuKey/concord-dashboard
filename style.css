@@ -324,20 +324,23 @@ html, body {
   scrollbar-color: rgba(15, 23, 42, 0.16) transparent;
 }
 
-/* 底部留白 + 轻微渐隐提示，缓解展开离线列表时的底部截断观感 */
+/* 底部留白 + 轻微渐隐提示：仅在内容真正溢出时显示，避免遮住「离线」折叠按钮 */
 #agents-scroll {
   padding-bottom: 12px;
 }
 
 #agents-scroll::after {
   content: "";
-  display: block;
+  display: none;
   position: sticky;
   bottom: 0;
   height: 14px;
-  margin-top: -14px;
   background: linear-gradient(to bottom, rgba(248, 250, 252, 0), #f8fafc);
   pointer-events: none;
+}
+
+#agents-scroll.has-overflow::after {
+  display: block;
 }
 
 /* 折叠轨道保持紧凑：不要底部留白与渐隐 */
@@ -387,6 +390,46 @@ html, body {
 
 .agent-group-head .group-num {
   font-variant-numeric: tabular-nums;
+}
+
+/* 离线折叠按钮：清除原生 button 样式，与「在线」标题同层级 */
+.agent-group-head.is-toggle {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  margin: 6px 0 2px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.agent-group-head.is-toggle:hover {
+  background: rgba(15, 23, 42, 0.05);
+  color: var(--ink);
+}
+
+.group-toggle-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.group-chevron {
+  transition: transform 0.18s ease;
+}
+
+.agent-group-head.is-toggle[aria-expanded="true"] .group-chevron {
+  transform: rotate(90deg);
 }
 
 /* ---- 聊天式卡片 ---- */
@@ -1453,7 +1496,7 @@ html, body {
 
 .stream-item {
   display: grid;
-  grid-template-columns: 70px 20px minmax(0, 1fr);
+  grid-template-columns: auto 20px minmax(0, 1fr);
   gap: 10px;
   padding-bottom: 14px;
   position: relative;
@@ -1465,6 +1508,7 @@ html, body {
   text-align: right;
   color: var(--muted);
   padding-top: 2px;
+  white-space: nowrap;
 }
 
 .stream-rail {
@@ -1554,11 +1598,184 @@ tr.task-row { cursor: pointer; }
 tr.task-row:hover { background: var(--surface-alt); }
 tr.task-row.selected { background: var(--accent-soft); }
 
-/* 更新时间列固定不折行，避免 MM-DD HH:mm 被拆成两行 */
-.task-time {
-  white-space: nowrap;
-  min-width: 104px;
+/* ===== 任务与交接：现代化 4 列列表（参考 Linear / GitHub Issues）===== */
+#tasks-table-wrap table {
+  /* fixed 布局才能真正固定列宽，否则多余空间会被 auto 布局分摊到各列 */
+  table-layout: fixed;
 }
+
+#tasks-table-wrap th,
+#tasks-table-wrap td {
+  vertical-align: middle;
+  padding: 12px 14px;
+}
+
+#tasks-table-wrap thead th {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  background: #f8fafc;
+  white-space: nowrap;
+}
+
+#tasks-table-wrap .col-status { width: 116px; }
+#tasks-table-wrap .col-owner { width: 170px; }
+#tasks-table-wrap .col-time { width: 128px; text-align: right; }
+
+/* 状态胶囊：6px 语义圆点 + 文字 */
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  flex: none;
+}
+
+.status-pill.is-active { background: var(--accent-soft); color: var(--accent); }
+.status-pill.is-review { background: var(--review-soft); color: var(--review); }
+.status-pill.is-done { background: var(--ok-soft); color: var(--ok); }
+.status-pill.is-blocked { background: var(--danger-soft); color: var(--danger); }
+.status-pill.is-other { background: var(--idle-soft); color: var(--idle); }
+
+/* 任务主列：标题 + 元信息两行 */
+.task-main-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.task-main-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.task-id {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.task-ver {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.task-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 220px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  color: var(--muted);
+}
+
+.task-branch .branch-icon { flex: none; }
+.task-branch span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 负责人：Flex 保证图标与文字严格垂直居中 */
+.task-owner {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.task-owner-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.task-owner-avatar img {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
+.task-owner-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 更新时间：右对齐 + hover 引导箭头 */
+.task-time-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.task-rel-time {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.task-row-chevron {
+  opacity: 0;
+  transform: translateX(-2px);
+  transition: all 0.15s ease;
+  color: var(--muted);
+}
+
+#tasks-table-wrap .task-row:hover .task-row-chevron,
+#tasks-table-wrap .task-row.selected .task-row-chevron {
+  opacity: 1;
+  transform: translateX(0);
+  color: var(--accent);
+}
+
+#tasks-table-wrap .task-row:hover { background: #f8fafc; }
+
+#tasks-table-wrap .task-row.selected {
+  background: #eef2ff;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* 任务面板头部：筛选胶囊紧跟标题 */
+.tasks-panel .panel-head { gap: 10px; }
+#task-status-filters { margin-right: auto; }
 
 .badge {
   display: inline-block;
@@ -1776,7 +1993,7 @@ tr.task-row.selected { background: var(--accent-soft); }
     padding-bottom: 12px;
     scrollbar-width: thin;
   }
-  .sidebar.is-collapsed #agents-scroll::after { display: block; }
+  .sidebar.is-collapsed #agents-scroll.has-overflow::after { display: block; }
   .sidebar.is-collapsed .agents-scroll::-webkit-scrollbar { width: 6px; }
 
   .sidebar.is-collapsed .alerts-block { display: block; padding-top: 8px; }
@@ -1831,7 +2048,7 @@ tr.task-row.selected { background: var(--accent-soft); }
   .chat-bubble { max-width: 86%; }
   .thread-list { padding: 12px 10px 16px; }
 
-  .stream-item { grid-template-columns: 52px 16px minmax(0, 1fr); gap: 8px; }
+  .stream-item { grid-template-columns: auto 16px minmax(0, 1fr); gap: 8px; }
 
   /* 表格列较多，强制最小宽度后横向顺滑滚动，避免列被挤压 */
   #tasks-table-wrap table { min-width: 640px; }

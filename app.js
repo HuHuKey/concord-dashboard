@@ -20,6 +20,7 @@
     graphNodeOffsets: {}, // key: agentId, value: { dx, dy }
     graphFitKey: "",
     offlineExpanded: false,
+    taskStatusFilter: "all",
     drawerOpen: false,
     expandedOverlaps: new Set(),
   };
@@ -133,6 +134,33 @@
     if (key === today) return "今天";
     if (key === yesterday) return "昨天";
     return key.replace(/-/g, "/");
+  }
+
+  // 现代化相对时间；完整精确时间始终保留在 title 里
+  function fmtRelativeTime(isoOrMs) {
+    if (!isoOrMs) return "—";
+    const d = new Date(isoOrMs);
+    if (Number.isNaN(d.getTime())) return String(isoOrMs);
+    const now = new Date();
+    const diffMs = now.getTime() - d.getTime();
+    const sec = Math.floor(diffMs / 1000);
+    if (sec < 60) return "刚刚";
+    const min = Math.floor(sec / 60);
+    if (min < 60) return min + " 分钟前";
+
+    const hh = pad2(d.getHours());
+    const mm = pad2(d.getMinutes());
+    const key = localDayKey(d);
+    const today = now.getFullYear() + "-" + pad2(now.getMonth() + 1) + "-" + pad2(now.getDate());
+    const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    const yesterday = y.getFullYear() + "-" + pad2(y.getMonth() + 1) + "-" + pad2(y.getDate());
+
+    if (diffMs < 86400000 && key === today) return Math.floor(min / 60) + " 小时前";
+    if (key === yesterday) return "昨天 " + hh + ":" + mm;
+    if (d.getFullYear() === now.getFullYear()) {
+      return d.getMonth() + 1 + "月" + d.getDate() + "日 " + hh + ":" + mm;
+    }
+    return d.getFullYear() + "/" + (d.getMonth() + 1) + "/" + d.getDate();
   }
 
   function fmtAge(sec) {
@@ -375,12 +403,17 @@
     `;
   }
 
+  const GROUP_CHEVRON_SVG =
+    '<svg class="group-chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor"' +
+    ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>';
+
   function renderAgentGroup(label, agents, opts = {}) {
     if (!agents.length) return "";
     const { collapsible = false, expanded = true } = opts;
     const head = collapsible
       ? `<button type="button" class="agent-group-head is-toggle" data-offline-toggle="1" aria-expanded="${expanded ? "true" : "false"}">
-          <span>${esc(label)} (${agents.length}) ${expanded ? "▾" : "▸"}</span>
+          <span class="group-toggle-left">${GROUP_CHEVRON_SVG}<span>${esc(label)}</span></span>
+          <span class="group-num">${agents.length}</span>
         </button>`
       : `<div class="agent-group-head">
           <span>${esc(label)}</span>
@@ -392,6 +425,13 @@
         ${collapsible && !expanded ? "" : agents.map(renderAgentCard).join("")}
       </div>
     `;
+  }
+
+  // 只有内容真的溢出时才显示底部渐隐，避免遮住「离线」折叠按钮
+  function syncAgentsScrollHint() {
+    const el = document.getElementById("agents-scroll");
+    if (!el) return;
+    el.classList.toggle("has-overflow", el.scrollHeight > el.clientHeight + 1);
   }
 
   function renderAgents(agents) {
@@ -428,6 +468,7 @@
     });
 
     attachAgentTooltips();
+    syncAgentsScrollHint();
   }
 
   // ---- 折叠态 Tooltip ----
@@ -591,6 +632,7 @@
 
     window.addEventListener("scroll", hideTooltip, { passive: true });
     window.addEventListener("resize", hideTooltip);
+    window.addEventListener("resize", syncAgentsScrollHint);
   }
 
   function renderAlerts(alerts) {
@@ -1479,7 +1521,8 @@
 
     return (
       '<div class="stream-item">' +
-      '<div class="stream-time mono">' + esc(fmtTime(ev.created_at)) + "</div>" +
+      '<div class="stream-time mono" title="' + esc(fmtFull(ev.created_at)) + '">' +
+      esc(fmtRelativeTime(ev.created_at)) + "</div>" +
       '<div class="stream-rail"><span class="stream-node ' + nodeClass + '"></span><span class="stream-line"></span></div>' +
       '<div class="stream-card">' +
       '<div class="stream-card-head"><div>' +
@@ -1535,8 +1578,81 @@
     });
   }
 
+  // ---- 任务状态语义（轻量胶囊 + 筛选分组）----
+  const TASK_STATUS_META = {
+    active: { cls: "is-active", label: "进行中", group: "active" },
+    in_progress: { cls: "is-active", label: "进行中", group: "active" },
+    review_ready: { cls: "is-review", label: "待审查", group: "review" },
+    handoff: { cls: "is-review", label: "待审查", group: "review" },
+    completed: { cls: "is-done", label: "已完成", group: "done" },
+    complete: { cls: "is-done", label: "已完成", group: "done" },
+    done: { cls: "is-done", label: "已完成", group: "done" },
+    blocked: { cls: "is-blocked", label: "阻塞", group: "other" },
+  };
+
+  function taskStatusMeta(status) {
+    const s = String(status || "");
+    return TASK_STATUS_META[s] || { cls: "is-other", label: s || "—", group: "other" };
+  }
+
+  function statusPillHtml(status) {
+    const meta = taskStatusMeta(status);
+    return '<span class="status-pill ' + meta.cls + '"><span class="status-dot"></span>' + esc(meta.label) + "</span>";
+  }
+
+  const GIT_BRANCH_SVG =
+    '<svg class="branch-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor"' +
+    ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="8" r="2"/>' +
+    '<path d="M6 8v8"/><path d="M18 10a4 4 0 0 1-4 4h-2a4 4 0 0 0-4 4"/></svg>';
+
+  function branchPillHtml(branch) {
+    if (!branch) return "";
+    return (
+      '<span class="task-branch" title="' + esc(branch) + '">' + GIT_BRANCH_SVG +
+      "<span>" + esc(branch) + "</span></span>"
+    );
+  }
+
+  const TASK_STATUS_PILLS = [
+    ["all", "全部"],
+    ["active", "进行中"],
+    ["review", "待审查"],
+    ["done", "已完成"],
+  ];
+
+  function renderTaskStatusPills(base) {
+    const host = document.getElementById("task-status-filters");
+    if (!host) return;
+    const counts = { all: base.length, active: 0, review: 0, done: 0 };
+    for (const t of base) {
+      const g = taskStatusMeta(t.status).group;
+      if (counts[g] != null) counts[g] += 1;
+    }
+    host.innerHTML = TASK_STATUS_PILLS.map(([key, label]) => {
+      const on = state.taskStatusFilter === key;
+      return (
+        '<button type="button" class="pill' + (on ? " active" : "") + '" data-task-status="' + key + '"' +
+        ' aria-pressed="' + (on ? "true" : "false") + '">' + label + " (" + counts[key] + ")</button>"
+      );
+    }).join("");
+    host.querySelectorAll("[data-task-status]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.taskStatusFilter = btn.getAttribute("data-task-status") || "all";
+        renderTasks(state.data?.tasks || []);
+      });
+    });
+  }
+
   function renderTasks(tasks) {
-    const filtered = tasks.filter(taskVisibleUnderFilters);
+    const base = tasks.filter(taskVisibleUnderFilters);
+    renderTaskStatusPills(base);
+
+    const filtered =
+      state.taskStatusFilter === "all"
+        ? base
+        : base.filter((t) => taskStatusMeta(t.status).group === state.taskStatusFilter);
+
     els.tabTasksCount.textContent = String(filtered.length);
 
     if (!filtered.length) {
@@ -1553,12 +1669,10 @@
       <table>
         <thead>
           <tr>
-            <th>状态</th>
-            <th>Task ID</th>
-            <th>标题</th>
-            <th>负责人</th>
-            <th>分支</th>
-            <th>更新时间</th>
+            <th class="col-status">状态</th>
+            <th>任务</th>
+            <th class="col-owner">负责人</th>
+            <th class="col-time">更新时间</th>
           </tr>
         </thead>
         <tbody>
@@ -1568,12 +1682,27 @@
               const owner = t.assigned_agent_id || t.agent_id || "—";
               return `
                 <tr class="task-row ${sel}" tabindex="0" data-task="${esc(t.task_id)}">
-                  <td><span class="badge ${badgeClass(t.status)}">${esc(t.status)}</span></td>
-                  <td class="mono">${esc(t.task_id)} <span class="hint">v${esc(t.version)}</span></td>
-                  <td title="${esc(t.title)}">${esc(t.title)}</td>
-                  <td class="mono" title="${esc(owner)}">${agentIconHtml(owner)}${esc(owner)}</td>
-                  <td class="mono" title="${esc(t.branch || "")}">${esc(t.branch || "—")}</td>
-                  <td class="mono task-time" title="${esc(fmtFull(t.updated_at))}">${esc(fmtShort(t.updated_at))}</td>
+                  <td class="col-status">${statusPillHtml(t.status)}</td>
+                  <td>
+                    <div class="task-main-title" title="${esc(t.title)}">${esc(t.title)}</div>
+                    <div class="task-main-meta">
+                      <span class="task-id">${esc(t.task_id)}</span>
+                      <span class="task-ver">v${esc(t.version)}</span>
+                      ${branchPillHtml(t.branch)}
+                    </div>
+                  </td>
+                  <td class="col-owner">
+                    <span class="task-owner" title="${esc(owner)}">
+                      <span class="task-owner-avatar">${agentIconHtml(owner)}</span>
+                      <span class="task-owner-name">${esc(agentShortName(owner))}</span>
+                    </span>
+                  </td>
+                  <td class="col-time">
+                    <div class="task-time-cell">
+                      <span class="task-rel-time" title="${esc(fmtFull(t.updated_at))}">${esc(fmtRelativeTime(t.updated_at))}</span>
+                      <span class="task-row-chevron" aria-hidden="true">›</span>
+                    </div>
+                  </td>
                 </tr>
               `;
             })
