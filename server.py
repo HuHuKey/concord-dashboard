@@ -31,6 +31,11 @@ ICON_CONTENT_TYPES = {
     ".css": "text/css; charset=utf-8",
 }
 
+JS_CONTENT_TYPES = {
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+}
+
 _WATCHED_FILES = {"concord.db", "concord.db-wal", "WORK_STATE.json"}
 _INOTIFY_EVENT_HDR = struct.Struct("iIII")
 _IN_MODIFY = 0x00000002
@@ -639,29 +644,59 @@ def make_handler(repo_path: Path, broadcaster: StateBroadcaster | None = None) -
                 return
 
             if parsed.path.startswith("/icons/"):
-                self._serve_icon(parsed.path)
+                self._serve_static_dir(
+                    parsed.path,
+                    prefix="/icons/",
+                    subdir="icons",
+                    allowed_types=ICON_CONTENT_TYPES,
+                    cache_control="public, max-age=86400",
+                )
+                return
+
+            if parsed.path.startswith("/js/"):
+                self._serve_static_dir(
+                    parsed.path,
+                    prefix="/js/",
+                    subdir="js",
+                    allowed_types=JS_CONTENT_TYPES,
+                    cache_control="no-store",
+                    require_allowed_ext=True,
+                )
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
-        def _serve_icon(self, url_path: str) -> None:
-            """Serve /icons/** from the icons directory, refusing path traversal."""
-            rel = url_path[len("/icons/") :]
-            icons_root = (STATIC_DIR / "icons").resolve()
+        def _serve_static_dir(
+            self,
+            url_path: str,
+            *,
+            prefix: str,
+            subdir: str,
+            allowed_types: dict[str, str],
+            cache_control: str,
+            require_allowed_ext: bool = False,
+        ) -> None:
+            """Serve static files under a fixed subdirectory, refusing path traversal."""
+            rel = url_path[len(prefix) :]
+            root = (STATIC_DIR / subdir).resolve()
             try:
-                file_path = (icons_root / rel).resolve()
+                file_path = (root / rel).resolve()
             except (OSError, ValueError):
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
                 return
-            if icons_root not in file_path.parents or not file_path.is_file():
+            if root not in file_path.parents or not file_path.is_file():
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
                 return
-            ctype = ICON_CONTENT_TYPES.get(file_path.suffix.lower(), "application/octet-stream")
+            suffix = file_path.suffix.lower()
+            if require_allowed_ext and suffix not in allowed_types:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+                return
+            ctype = allowed_types.get(suffix, "application/octet-stream")
             self._send_bytes(
                 HTTPStatus.OK,
                 ctype,
                 file_path.read_bytes(),
-                cache_control="public, max-age=86400",
+                cache_control=cache_control,
             )
 
     return ConcordDashboardHandler
