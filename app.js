@@ -6,16 +6,25 @@
     selectedTaskId: null,
     activeTab: "interactions",
     activityKind: "all",
+    activityView: readText("concord.activityView", "time"),
+    timelineTaskOrder: readText("concord.timelineTaskOrder", "desc"),
     filterText: "",
     expandedMsgs: new Set(),
     live: true,
     timer: null,
+    eventSource: null,
+    streamMode: "connecting",
+    hadStreamError: false,
     sidebarCollapsed: false,
     hoveredAgent: null,
     graphWindow: "24h",
     graphHop: 1,
     threadOrder: "asc",
     graphCollapsed: readFlag("concord.graphCollapsed"),
+    alertsCollapsed: readFlag("concord.alertsCollapsed"),
+    collapsedDays: readJson("concord.collapsedDays", []),
+    collapsedTaskDays: readJson("concord.collapsedTaskDays", []),
+    collapsedTaskStreams: readJson("concord.collapsedTaskStreams", []),
     graphTransform: { x: 0, y: 0, scale: 1 },
     graphNodeOffsets: {}, // key: agentId, value: { dx, dy }
     graphFitKey: "",
@@ -54,6 +63,92 @@
     taskDetail: document.getElementById("task-detail"),
   };
 
+  // ---- Concord 品牌动态 Logo（唯一 mask ID，避免多实例冲突） ----
+  function concordLogoSvg(prefix, extraClass = "") {
+    const cls = `concord-logo${extraClass ? ` ${extraClass}` : ""}`;
+    return (
+      `<svg class="${cls}" viewBox="0 0 256 256" aria-hidden="true">` +
+      "<defs>" +
+      `<mask id="${prefix}-m0"><rect width="256" height="256" fill="#ffffff"/>` +
+      '<path d="M 202.68 93.50 C 226.54 105.56 223.00 142.93 195.02 174.32 C 167.05 205.71 126.66 217.62 107.68 200.09 C 97.01 190.24 112.30 174.41 122.96 184.26 C 132.66 192.83 158.07 181.83 177.92 160.47 C 197.78 139.12 203.53 116.58 190.38 111.74 C 177.42 105.18 189.72 86.95 202.68 93.50 Z" fill="#000000" stroke="#000000" stroke-width="11" stroke-linejoin="round" stroke-linecap="round"/>' +
+      '<circle cx="126.50" cy="76.50" r="23.00" fill="#000000"/></mask>' +
+      `<mask id="${prefix}-m1"><rect width="256" height="256" fill="#ffffff"/>` +
+      '<path d="M 111.54 215.12 C 89.17 229.75 58.57 208.00 45.37 168.08 C 32.18 128.16 42.05 87.22 66.73 79.55 C 80.59 75.24 86.66 96.39 72.79 100.70 C 60.52 104.81 57.34 132.33 65.91 160.20 C 74.48 188.07 91.12 204.32 101.90 195.35 C 114.05 187.40 123.69 207.18 111.54 215.12 Z" fill="#000000" stroke="#000000" stroke-width="11" stroke-linejoin="round" stroke-linecap="round"/>' +
+      '<circle cx="164.35" cy="157.65" r="23.00" fill="#000000"/></mask>' +
+      `<mask id="${prefix}-m2"><rect width="256" height="256" fill="#ffffff"/>` +
+      '<path d="M 51.78 75.38 C 51.13 63.73 57.41 53.56 69.32 46.98 C 81.24 40.40 97.87 37.90 115.80 40.01 C 130.22 41.70 129.84 63.70 115.42 62.01 C 103.12 60.00 91.95 60.43 84.19 63.20 C 76.43 65.97 72.69 70.88 73.73 76.92 C 74.53 91.41 52.59 89.88 51.78 75.38 Z" fill="#000000" stroke="#000000" stroke-width="11" stroke-linejoin="round" stroke-linecap="round"/>' +
+      '<circle cx="75.15" cy="149.85" r="23.00" fill="#000000"/></mask>' +
+      "</defs>" +
+      '<g class="concord-ring">' +
+      `<g class="c-arm c-arm-0"><path d="M 51.78 75.38 C 50.30 48.69 84.43 33.07 125.60 41.60 C 166.77 50.13 197.29 79.15 191.59 104.36 C 188.39 118.52 167.05 113.20 170.25 99.04 C 172.82 86.35 150.58 69.84 122.16 63.33 C 93.74 56.82 71.34 63.10 73.73 76.92 C 74.53 91.41 52.59 89.88 51.78 75.38 Z" class="concord-fill" mask="url(#${prefix}-m0)"/></g>` +
+      '<circle class="c-dot c-dot-0 concord-fill" cx="126.50" cy="76.50" r="17.5"/>' +
+      `<g class="c-arm c-arm-1"><path d="M 202.68 93.50 C 226.54 105.56 223.00 142.93 195.02 174.32 C 167.05 205.71 126.66 217.62 107.68 200.09 C 97.01 190.24 112.30 174.41 122.96 184.26 C 132.66 192.83 158.07 181.83 177.92 160.47 C 197.78 139.12 203.53 116.58 190.38 111.74 C 177.42 105.18 189.72 86.95 202.68 93.50 Z" class="concord-fill" mask="url(#${prefix}-m1)"/></g>` +
+      '<circle class="c-dot c-dot-1 concord-fill" cx="164.35" cy="157.65" r="17.5"/>' +
+      `<g class="c-arm c-arm-2"><path d="M 111.54 215.12 C 89.17 229.75 58.57 208.00 45.37 168.08 C 32.18 128.16 42.05 87.22 66.73 79.55 C 80.59 75.24 86.66 96.39 72.79 100.70 C 60.52 104.81 57.34 132.33 65.91 160.20 C 74.48 188.07 91.12 204.32 101.90 195.35 C 114.05 187.40 123.69 207.18 111.54 215.12 Z" class="concord-fill" mask="url(#${prefix}-m2)"/></g>` +
+      '<circle class="c-dot c-dot-2 concord-fill" cx="75.15" cy="149.85" r="17.5"/>' +
+      "</g></svg>"
+    );
+  }
+
+  // ---- 日/夜/自动 主题管理 ----
+  const THEME_STORAGE_KEY = "concord.theme";
+  const themeMediaQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+
+  function normalizeThemePref(pref) {
+    return pref === "light" || pref === "dark" ? pref : "system";
+  }
+
+  function resolveTheme(pref) {
+    if (pref === "dark") return "dark";
+    if (pref === "light") return "light";
+    return themeMediaQuery && themeMediaQuery.matches ? "dark" : "light";
+  }
+
+  function applyTheme(pref) {
+    const clean = normalizeThemePref(pref);
+    const resolved = resolveTheme(clean);
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.dataset.themePref = clean;
+    document.documentElement.style.colorScheme = resolved;
+
+    const seg = document.getElementById("theme-seg");
+    if (seg) {
+      seg.querySelectorAll("[data-theme-pref]").forEach((btn) => {
+        const active = btn.getAttribute("data-theme-pref") === clean;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+    }
+  }
+
+  function initTheme() {
+    const initial = normalizeThemePref(readText(THEME_STORAGE_KEY, "system"));
+    applyTheme(initial);
+
+    const seg = document.getElementById("theme-seg");
+    if (seg) {
+      seg.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-theme-pref]");
+        if (!btn) return;
+        const next = normalizeThemePref(btn.getAttribute("data-theme-pref"));
+        writeText(THEME_STORAGE_KEY, next);
+        applyTheme(next);
+      });
+    }
+
+    if (themeMediaQuery) {
+      const onSystemChange = () => {
+        const pref = normalizeThemePref(readText(THEME_STORAGE_KEY, "system"));
+        if (pref === "system") applyTheme("system");
+      };
+      if (typeof themeMediaQuery.addEventListener === "function") {
+        themeMediaQuery.addEventListener("change", onSystemChange);
+      } else if (typeof themeMediaQuery.addListener === "function") {
+        themeMediaQuery.addListener(onSystemChange);
+      }
+    }
+  }
+
   // localStorage 可能不可用（隐私模式等），统一静默降级
   function readFlag(key) {
     try {
@@ -66,6 +161,42 @@
   function writeFlag(key, on) {
     try {
       localStorage.setItem(key, on ? "1" : "0");
+    } catch (_) {
+      /* 忽略 */
+    }
+  }
+
+  function readJson(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return fallback;
+      const v = JSON.parse(raw);
+      return Array.isArray(v) ? v : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function writeJson(key, val) {
+    try {
+      localStorage.setItem(key, JSON.stringify(val));
+    } catch (_) {
+      /* 忽略 */
+    }
+  }
+
+  function readText(key, fallback) {
+    try {
+      const val = localStorage.getItem(key);
+      return val || fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function writeText(key, val) {
+    try {
+      localStorage.setItem(key, String(val));
     } catch (_) {
       /* 忽略 */
     }
@@ -267,20 +398,17 @@
     return matchesFilter(task);
   }
 
-  // 跨筛选跳转：目标任务被当前筛选排除时先清掉冲突筛选，再切 tab、选中并打开抽屉
+  // 原地复用右侧 Task Context 抽屉展示任务详情，不切换当前页签或清空筛选
   function jumpToTask(taskId) {
+    if (!taskId) return;
     const tasks = state.data?.tasks || [];
-    const target = tasks.find((t) => t.task_id === taskId);
-    if (target && !taskVisibleUnderFilters(target)) {
-      state.selectedAgent = null;
-      state.selectedPair = null;
-      state.filterText = "";
-      if (els.filterInput) els.filterInput.value = "";
-    }
+    const target = tasks.find((t) => t.task_id === taskId) || null;
     state.selectedTaskId = taskId;
-    switchTab("tasks");
+    renderTaskDetail(target);
     openDrawer();
-    render();
+    if (state.activeTab === "tasks" && state.data) {
+      renderTasks(tasks);
+    }
   }
 
   function renderKpis(d) {
@@ -293,7 +421,7 @@
     const events = d.events || [];
     const overlaps = (d.alerts?.overlaps || []).length;
 
-    els.kpiStrip.innerHTML = `
+    const html = `
       <button type="button" class="kpi-card" data-jump="interactions">
         <span class="kpi-label">跨端消息交互</span>
         <span class="kpi-value">${messages.length}</span>
@@ -316,9 +444,13 @@
       </button>
     `;
 
-    els.kpiStrip.querySelectorAll(".kpi-card").forEach((btn) => {
-      btn.addEventListener("click", () => switchTab(btn.getAttribute("data-jump")));
-    });
+    if (els.kpiStrip.dataset.lastHtml !== html) {
+      els.kpiStrip.dataset.lastHtml = html;
+      els.kpiStrip.innerHTML = html;
+      els.kpiStrip.querySelectorAll(".kpi-card").forEach((btn) => {
+        btn.addEventListener("click", () => switchTab(btn.getAttribute("data-jump")));
+      });
+    }
   }
 
   // ---- Agents 侧边栏：折叠态 / 分组 / 聊天式卡片 ----
@@ -340,11 +472,23 @@
     return "avatar-other";
   }
 
-  // 名称去掉平台前缀（头像已经表达平台），保留唯一标识
-  function agentShortName(agentId) {
+  // 去掉平台前缀（头像已经表达平台），保留唯一短 ID
+  function agentShortId(agentId) {
     if (!agentId) return "—";
     const idx = agentId.indexOf(":");
     return idx >= 0 ? agentId.slice(idx + 1) : agentId;
+  }
+
+  function agentAliasOf(agentId) {
+    if (!agentId) return "";
+    const agent = (state.data?.agents || []).find((a) => a.agent_id === agentId);
+    return (agent?.alias || "").trim();
+  }
+
+  // 优先展示职责别名，无别名时展示短 ID
+  function agentShortName(agentId) {
+    if (!agentId) return "—";
+    return agentAliasOf(agentId) || agentShortId(agentId);
   }
 
   // /home/hqj/... → ~/...
@@ -378,18 +522,24 @@
     const task = agentTaskLine(agent);
     const branch = agentBranch(agent);
     const age = fmtAge(agent.heartbeat_age_seconds);
+    const alias = (agent.alias || "").trim();
+    const shortId = agentShortId(agent.agent_id);
+    const fullTitle = alias ? `${alias} (${agent.agent_id})` : agent.agent_id;
+    const nameKey = JSON.stringify([alias, shortId]);
 
     return `
       <button type="button" class="${cls}" data-agent="${esc(agent.agent_id)}"
         aria-pressed="${selected ? "true" : "false"}"
-        aria-label="${esc(agent.agent_id)}${online ? " · 在线" : " · 离线"}">
+        aria-label="${esc(fullTitle)}${online ? " · 在线" : " · 离线"}">
         <span class="agent-avatar ${agentAvatarClass(agent.agent_id)}">
           ${agentIconHtml(agent.agent_id)}
           <span class="agent-status ${online ? "is-online" : ""}"></span>
         </span>
         <span class="agent-body">
           <span class="agent-row1">
-            <span class="agent-name" title="${esc(agent.agent_id)}">${esc(agentShortName(agent.agent_id))}</span>
+            <span class="agent-name" data-name-key="${esc(nameKey)}" title="${esc(fullTitle)}">${esc(alias || shortId)}${
+              alias ? ` <span class="agent-id-tag">${esc(shortId)}</span>` : ""
+            }</span>
             <span class="agent-time">${esc(age)}</span>
           </span>
           <span class="agent-row2 ${task.idle ? "is-idle" : ""}" title="${esc(task.text)}">${esc(task.text)}</span>
@@ -407,24 +557,191 @@
     '<svg class="group-chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor"' +
     ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>';
 
-  function renderAgentGroup(label, agents, opts = {}) {
-    if (!agents.length) return "";
+  // 在线组排序不依赖 last_seen / heartbeat_at，避免异步 watch 心跳刷新导致顺序来回跳动
+  function compareOnlineAgents(a, b) {
+    const aAlias = (a.alias || "").trim() ? 0 : 1;
+    const bAlias = (b.alias || "").trim() ? 0 : 1;
+    if (aAlias !== bAlias) return aAlias - bAlias;
+    const aFirst = a.first_seen || "";
+    const bFirst = b.first_seen || "";
+    if (aFirst !== bFirst) return aFirst.localeCompare(bFirst);
+    return (a.agent_id || "").localeCompare(b.agent_id || "");
+  }
+
+  function compareOfflineAgents(a, b) {
+    const aLast = a.last_seen || "";
+    const bLast = b.last_seen || "";
+    if (aLast !== bLast) return bLast.localeCompare(aLast);
+    return (a.agent_id || "").localeCompare(b.agent_id || "");
+  }
+
+  function createElementFromHtml(html) {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html.trim();
+    return tpl.content.firstElementChild;
+  }
+
+  function syncAgentCard(card, agent) {
+    const online = isOnline(agent);
+    const selected = state.selectedAgent === agent.agent_id;
+    const task = agentTaskLine(agent);
+    const branch = agentBranch(agent);
+    const age = fmtAge(agent.heartbeat_age_seconds);
+    const alias = (agent.alias || "").trim();
+    const shortId = agentShortId(agent.agent_id);
+    const fullTitle = alias ? `${alias} (${agent.agent_id})` : agent.agent_id;
+    const label = `${fullTitle}${online ? " · 在线" : " · 离线"}`;
+
+    card.classList.toggle("is-online", online);
+    card.classList.toggle("is-offline", !online);
+    card.classList.toggle("is-selected", selected);
+    const pressed = selected ? "true" : "false";
+    if (card.getAttribute("aria-pressed") !== pressed) {
+      card.setAttribute("aria-pressed", pressed);
+    }
+    if (card.getAttribute("aria-label") !== label) {
+      card.setAttribute("aria-label", label);
+    }
+
+    const statusEl = card.querySelector(".agent-status");
+    if (statusEl) statusEl.classList.toggle("is-online", online);
+
+    const nameEl = card.querySelector(".agent-name");
+    if (nameEl) {
+      const nameKey = JSON.stringify([alias, shortId]);
+      if (nameEl.dataset.nameKey !== nameKey) {
+        nameEl.dataset.nameKey = nameKey;
+        nameEl.innerHTML = `${esc(alias || shortId)}${
+          alias ? ` <span class="agent-id-tag">${esc(shortId)}</span>` : ""
+        }`;
+      }
+      if (nameEl.title !== fullTitle) nameEl.title = fullTitle;
+    }
+
+    const timeEl = card.querySelector(".agent-time");
+    if (timeEl && timeEl.textContent !== age) {
+      timeEl.textContent = age;
+    }
+
+    const row2 = card.querySelector(".agent-row2");
+    if (row2) {
+      row2.classList.toggle("is-idle", task.idle);
+      if (row2.textContent !== task.text) row2.textContent = task.text;
+      if (row2.title !== task.text) row2.title = task.text;
+    }
+
+    const bodyEl = card.querySelector(".agent-body");
+    if (bodyEl) {
+      let row3 = bodyEl.querySelector(".agent-row3");
+      if (branch) {
+        const branchText = `⎇ ${branch}`;
+        if (!row3) {
+          row3 = document.createElement("span");
+          row3.className = "agent-row3";
+          const chip = document.createElement("span");
+          chip.className = "agent-branch";
+          row3.appendChild(chip);
+          bodyEl.appendChild(row3);
+        }
+        const chip = row3.querySelector(".agent-branch");
+        if (chip) {
+          if (chip.textContent !== branchText) chip.textContent = branchText;
+          if (chip.title !== branch) chip.title = branch;
+        }
+      } else if (row3) {
+        row3.remove();
+      }
+    }
+  }
+
+  function syncAgentGroup(key, label, agents, cardPool, opts = {}) {
+    let groupEl = els.agentsList.querySelector(`.agent-group[data-group="${key}"]`);
+    if (!agents.length) {
+      if (groupEl) groupEl.remove();
+      return null;
+    }
+
     const { collapsible = false, expanded = true } = opts;
-    const head = collapsible
-      ? `<button type="button" class="agent-group-head is-toggle" data-offline-toggle="1" aria-expanded="${expanded ? "true" : "false"}">
-          <span class="group-toggle-left">${GROUP_CHEVRON_SVG}<span>${esc(label)}</span></span>
-          <span class="group-num">${agents.length}</span>
-        </button>`
-      : `<div class="agent-group-head">
-          <span>${esc(label)}</span>
-          <span class="group-num">${agents.length}</span>
-        </div>`;
-    return `
-      <div class="agent-group${collapsible ? " is-collapsible" : ""}">
-        ${head}
-        ${collapsible && !expanded ? "" : agents.map(renderAgentCard).join("")}
-      </div>
-    `;
+    if (!groupEl) {
+      groupEl = document.createElement("div");
+      groupEl.className = `agent-group${collapsible ? " is-collapsible" : ""}`;
+      groupEl.dataset.group = key;
+      groupEl.innerHTML = collapsible
+        ? `<button type="button" class="agent-group-head is-toggle" data-offline-toggle="1" aria-expanded="${expanded ? "true" : "false"}">
+            <span class="group-toggle-left">${GROUP_CHEVRON_SVG}<span>${esc(label)}</span></span>
+            <span class="group-num">${agents.length}</span>
+          </button>`
+        : `<div class="agent-group-head">
+            <span>${esc(label)}</span>
+            <span class="group-num">${agents.length}</span>
+          </div>`;
+    } else {
+      const numEl = groupEl.querySelector(".group-num");
+      const countText = String(agents.length);
+      if (numEl && numEl.textContent !== countText) numEl.textContent = countText;
+      if (collapsible) {
+        const toggleEl = groupEl.querySelector("[data-offline-toggle]");
+        const expStr = expanded ? "true" : "false";
+        if (toggleEl && toggleEl.getAttribute("aria-expanded") !== expStr) {
+          toggleEl.setAttribute("aria-expanded", expStr);
+        }
+      }
+    }
+
+    const headEl = groupEl.firstElementChild;
+    if (collapsible && !expanded) {
+      while (headEl && headEl.nextElementSibling) {
+        headEl.nextElementSibling.remove();
+      }
+      return groupEl;
+    }
+
+    const desiredCards = agents.map((agent) => {
+      let card = cardPool.get(agent.agent_id);
+      if (card) {
+        cardPool.delete(agent.agent_id);
+        syncAgentCard(card, agent);
+      } else {
+        card = createElementFromHtml(renderAgentCard(agent));
+      }
+      return card;
+    });
+
+    let cursor = headEl ? headEl.nextElementSibling : null;
+    for (const card of desiredCards) {
+      if (cursor === card) {
+        cursor = cursor.nextElementSibling;
+      } else {
+        groupEl.insertBefore(card, cursor);
+      }
+    }
+    while (cursor) {
+      const next = cursor.nextElementSibling;
+      cursor.remove();
+      cursor = next;
+    }
+
+    return groupEl;
+  }
+
+  function bindAgentListEvents() {
+    if (els.agentsList.dataset.agentsBound === "1") return;
+    els.agentsList.dataset.agentsBound = "1";
+
+    els.agentsList.addEventListener("click", (e) => {
+      const offlineToggle = e.target.closest("[data-offline-toggle]");
+      if (offlineToggle) {
+        state.offlineExpanded = !state.offlineExpanded;
+        if (state.data) renderAgents(state.data.agents || []);
+        return;
+      }
+      const card = e.target.closest(".agent-card");
+      if (!card) return;
+      const id = card.getAttribute("data-agent");
+      state.selectedAgent = state.selectedAgent === id ? null : id;
+      state.selectedPair = null;
+      render();
+    });
   }
 
   // 只有内容真的溢出时才显示底部渐隐，避免遮住「离线」折叠按钮
@@ -435,37 +752,49 @@
   }
 
   function renderAgents(agents) {
+    bindAgentListEvents();
     const filtered = agents.filter(matchesFilter);
     els.agentsCount.textContent = String(filtered.length);
     if (!filtered.length) {
-      els.agentsList.innerHTML = '<div class="empty">暂无匹配的 Agent</div>';
+      if (!els.agentsList.querySelector(":scope > .empty")) {
+        els.agentsList.innerHTML = '<div class="empty">暂无匹配的 Agent</div>';
+      }
+      syncAgentsScrollHint();
       return;
     }
 
-    const online = filtered.filter(isOnline);
-    const offline = filtered.filter((a) => !isOnline(a));
+    const emptyEl = els.agentsList.querySelector(":scope > .empty");
+    if (emptyEl) emptyEl.remove();
 
-    els.agentsList.innerHTML = [
-      renderAgentGroup("在线", online),
-      renderAgentGroup("离线", offline, { collapsible: true, expanded: state.offlineExpanded }),
-    ].join("");
+    const online = filtered.filter(isOnline).sort(compareOnlineAgents);
+    const offline = filtered.filter((a) => !isOnline(a)).sort(compareOfflineAgents);
 
-    const offlineToggle = els.agentsList.querySelector("[data-offline-toggle]");
-    if (offlineToggle) {
-      offlineToggle.addEventListener("click", () => {
-        state.offlineExpanded = !state.offlineExpanded;
-        renderAgents(agents);
-      });
-    }
-
-    els.agentsList.querySelectorAll(".agent-card").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.getAttribute("data-agent");
-        state.selectedAgent = state.selectedAgent === id ? null : id;
-        state.selectedPair = null;
-        render();
-      });
+    // 原地复用已有 .agent-card DOM 节点，避免 3s 轮询重建引发图标重绘、动画复位与闪动
+    const cardPool = new Map();
+    els.agentsList.querySelectorAll(".agent-card[data-agent]").forEach((card) => {
+      cardPool.set(card.getAttribute("data-agent"), card);
     });
+
+    const onlineGroup = syncAgentGroup("online", "在线", online, cardPool);
+    const offlineGroup = syncAgentGroup("offline", "离线", offline, cardPool, {
+      collapsible: true,
+      expanded: state.offlineExpanded,
+    });
+
+    const desiredGroups = [onlineGroup, offlineGroup].filter(Boolean);
+    let cursor = els.agentsList.firstElementChild;
+    for (const grp of desiredGroups) {
+      if (cursor === grp) {
+        cursor = cursor.nextElementSibling;
+      } else {
+        els.agentsList.insertBefore(grp, cursor);
+      }
+    }
+    while (cursor) {
+      const next = cursor.nextElementSibling;
+      cursor.remove();
+      cursor = next;
+    }
 
     attachAgentTooltips();
     syncAgentsScrollHint();
@@ -513,8 +842,11 @@
     const branch = agentBranch(agent);
 
     const el = ensureTooltip();
+    const ttTitle = (agent.alias || "").trim()
+      ? `${agent.alias.trim()} (${agent.agent_id})`
+      : agent.agent_id;
     el.innerHTML = `
-      <div class="tt-name">${esc(agent.agent_id)}</div>
+      <div class="tt-name">${esc(ttTitle)}</div>
       <div class="tt-line tt-state">
         <span class="tt-dot ${online ? "is-online" : ""}"></span>
         ${online ? "在线 · 可实时唤醒" : "离线 / 待机"}
@@ -635,17 +967,19 @@
     window.addEventListener("resize", syncAgentsScrollHint);
   }
 
-  // task_id 与 agent_id 后缀相同时不再重复括号内容，避免 Alerts 卡片折成多行
-  function shortOwnerLabel(t) {
-    const taskId = String(t.task_id || "");
-    const agentId = String(t.agent_id || "");
-    const idx = agentId.indexOf(":");
-    const suffix = idx >= 0 ? agentId.slice(idx + 1) : agentId;
-    if (suffix && suffix === taskId) return taskId;
-    return `${taskId} (${agentId})`;
+  function bindAlertListEvents() {
+    if (els.alertsList.dataset.alertsBound === "1") return;
+    els.alertsList.dataset.alertsBound = "1";
+    els.alertsList.addEventListener("click", (e) => {
+      const chip = e.target.closest(".alert-chip[data-jump-task]");
+      if (!chip) return;
+      const taskId = chip.getAttribute("data-jump-task");
+      if (taskId) jumpToTask(taskId);
+    });
   }
 
   function renderAlerts(alerts) {
+    bindAlertListEvents();
     const overlaps = alerts?.overlaps || [];
     const failed = alerts?.failed_messages || [];
     const total = overlaps.length + failed.length;
@@ -655,30 +989,63 @@
       railBadge.textContent = String(total);
       railBadge.classList.toggle("is-zero", total === 0);
     }
+    let nextHtml;
     if (!total) {
-      els.alertsList.innerHTML = '<div class="empty">无文件冲突或投递失败告警</div>';
-      return;
+      nextHtml = '<div class="empty">无文件冲突或投递失败告警</div>';
+    } else {
+      const items = [];
+      for (const o of overlaps) {
+        const seenTasks = new Set();
+        const uniqueTasks = [];
+        for (const t of o.tasks || []) {
+          if (!t.task_id || seenTasks.has(t.task_id)) continue;
+          seenTasks.add(t.task_id);
+          uniqueTasks.push(t);
+        }
+        const chipsHtml = uniqueTasks
+          .map((t) => {
+            const ownerName = agentShortName(t.agent_id);
+            const tip = ownerName && ownerName !== t.task_id
+              ? `${t.task_id} (${ownerName} · ${t.agent_id})`
+              : `${t.task_id} (${t.agent_id})`;
+            return `<button type="button" class="alert-chip mono" data-jump-task="${esc(t.task_id)}" title="${esc(tip)}">${esc(t.task_id)}</button>`;
+          })
+          .join("");
+        items.push(`
+          <div class="alert-item alert-warn">
+            <div class="alert-top">
+              <span class="alert-badge">文件重叠</span>
+              <span class="alert-meta">${uniqueTasks.length} 任务</span>
+            </div>
+            <div class="alert-subject mono" title="${esc(o.path)}">${esc(o.path)}</div>
+            ${chipsHtml ? `<div class="alert-chips">${chipsHtml}</div>` : ""}
+          </div>
+        `);
+      }
+      for (const m of failed) {
+        const fromName = agentShortName(m.sender_agent_id);
+        const toName = agentShortName(m.recipient_agent_id);
+        const pairText = `${fromName} → ${toName}`;
+        const fullPair = `${m.sender_agent_id || "?"} → ${m.recipient_agent_id || "?"}`;
+        const reason = m.error_detail || m.error_code || "unknown error";
+        const metaParts = [m.error_code, fmtRelativeTime(m.failed_at || m.created_at)].filter(Boolean);
+        items.push(`
+          <div class="alert-item alert-danger">
+            <div class="alert-top">
+              <span class="alert-badge">消息失败</span>
+              <span class="alert-meta" title="${esc(fmtFull(m.failed_at || m.created_at))}">${esc(metaParts.join(" · "))}</span>
+            </div>
+            <div class="alert-subject" title="${esc(fullPair)}">${esc(pairText)}</div>
+            <div class="alert-reason" title="${esc(reason)}">${esc(reason)}</div>
+          </div>
+        `);
+      }
+      nextHtml = items.join("");
     }
-    const items = [];
-    for (const o of overlaps) {
-      const owners = o.tasks.map((t) => shortOwnerLabel(t)).join(" vs ");
-      const fullOwners = o.tasks.map((t) => `${t.task_id} (${t.agent_id})`).join(" vs ");
-      items.push(`
-        <div class="alert-item alert-warn">
-          <div><strong>文件重叠</strong> <span class="mono">${esc(o.path)}</span></div>
-          <div class="hint mono" title="${esc(fullOwners)}">${esc(owners)}</div>
-        </div>
-      `);
+    if (els.alertsList.dataset.lastHtml !== nextHtml) {
+      els.alertsList.dataset.lastHtml = nextHtml;
+      els.alertsList.innerHTML = nextHtml;
     }
-    for (const m of failed) {
-      items.push(`
-        <div class="alert-item alert-danger">
-          <div><strong>消息失败</strong> <span class="mono">${esc(m.sender_agent_id)} → ${esc(m.recipient_agent_id)}</span></div>
-          <div class="hint">${esc(m.error_detail || m.error_code || "unknown error")}</div>
-        </div>
-      `);
-    }
-    els.alertsList.innerHTML = items.join("");
   }
 
   // ===== 协作交互拓扑：以选中 Agent 为中心的局部子图（Ego Graph）=====
@@ -795,7 +1162,10 @@
     const agentMap = new Map((agents || []).map((a) => [a.agent_id, a]));
 
     els.interactionGraph.innerHTML = `
-      <div class="graph-guide">
+      <div class="graph-guide ${state.live ? "" : "is-paused"}">
+        <div class="graph-guide-emblem" aria-hidden="true">
+          ${concordLogoSvg("c-guide", "mode-relay")}
+        </div>
         <div class="graph-guide-text">
           <div class="graph-guide-title">尚未选择 Agent</div>
           <div class="graph-guide-hint">请在左侧选择一个 Agent，查看以它为中心的局部协作拓扑</div>
@@ -1169,7 +1539,6 @@
           ' data-pair="' + esc(e.pair) + '" data-a="' + esc(e.a) + '" data-b="' + esc(e.b) + '"' +
           ' style="opacity:' + dimmed + '">' +
           '<path class="graph-edge-path" d="' + geo.d + '" fill="none"' +
-          ' stroke="' + (isSelfPair ? "#4f46e5" : "#cbd5e1") + '"' +
           ' stroke-width="' + (isSelfPair ? 2 : 1.75) + '"' +
           ' marker-end="url(#' + (isSelfPair ? "graph-arrow-active" : "graph-arrow") + ')" />' +
           '<g class="graph-edge-count" transform="translate(' + geo.mid.x.toFixed(1) + ", " + geo.mid.y.toFixed(1) + ')">' +
@@ -1197,7 +1566,6 @@
         const platform = colon >= 0 ? id.slice(0, colon) : "";
         const msgCount = nodeMsgCount.get(id) || 0;
         const sub = (platform ? platform + " · " : "") + msgCount + " 条消息";
-        const accent = isCenter ? "#4f46e5" : "#cbd5e1";
         const cls = [
           "graph-node",
           isCenter ? "is-center" : "",
@@ -1211,22 +1579,20 @@
           ' transform="translate(' + (p.x - NODE_W / 2).toFixed(1) + ", " + (p.y - NODE_H / 2).toFixed(1) + ')">' +
           "<title>" + esc(id) + "</title>" +
           (isCenter
-            ? '<rect x="-4" y="-4" width="224" height="72" rx="15" fill="none"' +
-              ' stroke="rgba(79, 70, 229, 0.14)" stroke-width="4" />'
+            ? '<rect class="graph-node-glow" x="-4" y="-4" width="224" height="72" rx="15" fill="none" stroke-width="4" />'
             : "") +
-          '<rect width="216" height="64" rx="12" fill="#ffffff" stroke="' + (isCenter ? "#4f46e5" : "#e2e8f0") + '"' +
+          '<rect class="graph-node-card" width="216" height="64" rx="12"' +
           ' stroke-width="' + (isCenter ? 1.5 : 1) + '" filter="url(#node-shadow)" />' +
-          '<rect x="14" y="15" width="34" height="34" rx="9" fill="#f1f5f9" />' +
+          '<rect class="graph-node-icon-bg" x="14" y="15" width="34" height="34" rx="9" />' +
           (iconSlug
             ? '<image href="/icons/lobe/' + iconSlug + '-color.svg" x="21" y="22" width="20" height="20" />'
             : "") +
-          '<circle cx="46" cy="47" r="4.5" fill="' + (live ? "#10b981" : "#cbd5e1") + '"' +
-          ' stroke="#ffffff" stroke-width="2" />' +
-          '<text x="58" y="29" font-family="var(--font-sans)" font-size="13" font-weight="600" fill="#0f172a">' +
+          '<circle class="graph-node-dot ' + (live ? "is-online" : "") + '" cx="46" cy="47" r="4.5" stroke-width="2" />' +
+          '<text class="graph-node-title" x="58" y="29" font-family="var(--font-sans)" font-size="13" font-weight="600">' +
           esc(label) + "</text>" +
-          '<text x="58" y="47" font-family="var(--font-sans)" font-size="11" fill="#64748b">' + esc(sub) + "</text>" +
-          '<circle class="graph-handle" cx="0" cy="32" r="4" fill="#ffffff" stroke="' + accent + '" stroke-width="1.5" />' +
-          '<circle class="graph-handle" cx="216" cy="32" r="4" fill="#ffffff" stroke="' + accent + '" stroke-width="1.5" />' +
+          '<text class="graph-node-sub" x="58" y="47" font-family="var(--font-sans)" font-size="11">' + esc(sub) + "</text>" +
+          '<circle class="graph-handle" cx="0" cy="32" r="4" stroke-width="1.5" />' +
+          '<circle class="graph-handle" cx="216" cy="32" r="4" stroke-width="1.5" />' +
           "</g>"
         );
       })
@@ -1237,15 +1603,15 @@
       esc(agentShortName(center)) + ' 为中心的协作拓扑">' +
       "<defs>" +
       '<filter id="node-shadow" x="-20%" y="-20%" width="140%" height="150%">' +
-      '<feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0f172a" flood-opacity="0.06" />' +
+      '<feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#000000" flood-opacity="0.08" />' +
       "</filter>" +
       '<marker id="graph-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"' +
       ' orient="auto-start-reverse">' +
-      '<path d="M 1 1.5 L 9 5 L 1 8.5" fill="none" stroke="#cbd5e1" stroke-width="1.6"' +
+      '<path class="graph-arrow-path" d="M 1 1.5 L 9 5 L 1 8.5" fill="none" stroke-width="1.6"' +
       ' stroke-linecap="round" stroke-linejoin="round" /></marker>' +
       '<marker id="graph-arrow-active" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"' +
       ' orient="auto-start-reverse">' +
-      '<path d="M 1 1.5 L 9 5 L 1 8.5" fill="none" stroke="#4f46e5" stroke-width="1.8"' +
+      '<path class="graph-arrow-active-path" d="M 1 1.5 L 9 5 L 1 8.5" fill="none" stroke-width="1.8"' +
       ' stroke-linecap="round" stroke-linejoin="round" /></marker>' +
       "</defs>" +
       '<g id="graph-viewport" transform="translate(' + t.x.toFixed(1) + ", " + t.y.toFixed(1) +
@@ -1398,6 +1764,26 @@
       render();
     });
     applyGraphCollapsed();
+  }
+
+  // ---- Alerts 卡片折叠 ----
+  function applyAlertsCollapsed() {
+    const block = document.getElementById("alerts-block");
+    const btn = document.getElementById("alerts-toggle");
+    if (!block || !btn) return;
+    block.classList.toggle("is-collapsed", state.alertsCollapsed);
+    btn.setAttribute("aria-expanded", state.alertsCollapsed ? "false" : "true");
+  }
+
+  function initAlertsCollapse() {
+    const btn = document.getElementById("alerts-toggle");
+    if (!btn) return;
+    btn.addEventListener("click", () => {
+      state.alertsCollapsed = !state.alertsCollapsed;
+      writeFlag("concord.alertsCollapsed", state.alertsCollapsed);
+      applyAlertsCollapsed();
+    });
+    applyAlertsCollapsed();
   }
 
   function initGraphSummary() {
@@ -1581,6 +1967,10 @@
       review_ready: "标记可审查",
       finish_work: "完成收尾",
       transfer_work: "移交任务",
+      close_task: "关闭任务",
+      create_task: "创建任务",
+      reopen_task: "重新打开任务",
+      release_work: "释放认领范围",
     };
     return map[tool] || tool;
   }
@@ -1604,7 +1994,8 @@
     );
   }
 
-  function renderStreamItem(ev, actorMap) {
+  function renderStreamItem(ev, actorMap, opts = {}) {
+    const { showTaskLink = true } = opts;
     const kind = classifyEvent(ev);
     const hasOverlap = eventOverlapCount(ev) > 0;
     const nodeClass = hasOverlap ? "node-warn" : "node-" + kind;
@@ -1654,63 +2045,314 @@
       }
     }
 
+    const label = toolLabel(ev.tool);
+    const toolTagHtml = label !== ev.tool
+      ? '<code class="stream-tool-tag">' + esc(ev.tool) + "</code>"
+      : "";
+
     return (
       '<div class="stream-item">' +
       '<div class="stream-time mono" title="' + esc(fmtFull(ev.created_at)) + '">' +
       esc(fmtRelativeTime(ev.created_at)) + "</div>" +
       '<div class="stream-rail"><span class="stream-node ' + nodeClass + '"></span><span class="stream-line"></span></div>' +
       '<div class="stream-card">' +
-      '<div class="stream-card-head"><div>' +
+      '<div class="stream-card-head"><div class="stream-card-title">' +
       (actor
-        ? '<span class="stream-actor" title="' + esc(actor) + '">' + agentIconHtml(actor) + esc(agentShortName(actor)) + "</span>"
+        ? '<span class="stream-actor" title="' + esc(actor) + '">' + agentIconHtml(actor) + "<span>" + esc(agentShortName(actor)) + "</span></span>"
         : "") +
-      "<strong>" + esc(toolLabel(ev.tool)) + "</strong>" +
-      '<span class="mono hint">(' + esc(ev.tool) + ")</span>" +
-      (ev.task_id
+      '<strong class="stream-action">' + esc(label) + "</strong>" +
+      toolTagHtml +
+      (showTaskLink && ev.task_id
         ? ' · <button type="button" class="task-link mono" data-jump-task="' + esc(ev.task_id) + '">' + esc(ev.task_id) + "</button>"
         : "") +
       "</div>" + badgeHtml + "</div>" +
-      (hasOverlap ? overlapHtml : ev.detail ? '<div class="hint">' + esc(ev.detail) + "</div>" : "") +
+      (hasOverlap ? overlapHtml : ev.detail ? '<div class="stream-detail">' + esc(ev.detail) + "</div>" : "") +
       "</div></div>"
     );
   }
 
+  function syncTimelineControlState(visibleTaskKeys = []) {
+    const isTaskView = state.activityView === "task";
+    const viewSeg = document.getElementById("timeline-view-seg");
+    const sortSeg = document.getElementById("timeline-task-sort-seg");
+    const toggleAllBtn = document.getElementById("timeline-toggle-all-btn");
+
+    if (viewSeg) {
+      viewSeg.querySelectorAll("button").forEach((b) => {
+        b.classList.toggle("active", b.getAttribute("data-view") === state.activityView);
+      });
+    }
+    if (sortSeg) {
+      sortSeg.classList.toggle("hidden", !isTaskView);
+      sortSeg.querySelectorAll("button").forEach((b) => {
+        b.classList.toggle("active", b.getAttribute("data-sort") === state.timelineTaskOrder);
+      });
+    }
+    if (toggleAllBtn) {
+      toggleAllBtn.classList.toggle("hidden", !isTaskView || !visibleTaskKeys.length);
+      if (isTaskView && visibleTaskKeys.length) {
+        const allCollapsed = visibleTaskKeys.every((k) => state.collapsedTaskStreams.includes(k));
+        toggleAllBtn.textContent = allCollapsed ? "全部展开" : "全部收起";
+      }
+    }
+  }
+
+  function bindTimelineEvents() {
+    if (els.timelineList.dataset.timelineBound === "1") return;
+    els.timelineList.dataset.timelineBound = "1";
+
+    els.timelineList.addEventListener("click", (e) => {
+      const jumpBtn = e.target.closest("[data-jump-task]");
+      if (jumpBtn) {
+        jumpToTask(jumpBtn.getAttribute("data-jump-task"));
+        return;
+      }
+      const overlapBtn = e.target.closest("[data-overlap-toggle]");
+      if (overlapBtn) {
+        const id = overlapBtn.getAttribute("data-overlap-toggle");
+        if (state.expandedOverlaps.has(id)) state.expandedOverlaps.delete(id);
+        else state.expandedOverlaps.add(id);
+        renderTimeline(state.data?.events || []);
+        return;
+      }
+      const dayBtn = e.target.closest("[data-day-toggle]");
+      if (dayBtn) {
+        const key = dayBtn.getAttribute("data-day-toggle");
+        const i = state.collapsedDays.indexOf(key);
+        if (i >= 0) state.collapsedDays.splice(i, 1);
+        else state.collapsedDays.push(key);
+        writeJson("concord.collapsedDays", state.collapsedDays);
+        renderTimeline(state.data?.events || []);
+        return;
+      }
+      const taskDayBtn = e.target.closest("[data-task-day-toggle]");
+      if (taskDayBtn) {
+        const key = taskDayBtn.getAttribute("data-task-day-toggle");
+        const i = state.collapsedTaskDays.indexOf(key);
+        if (i >= 0) state.collapsedTaskDays.splice(i, 1);
+        else state.collapsedTaskDays.push(key);
+        writeJson("concord.collapsedTaskDays", state.collapsedTaskDays);
+        renderTimeline(state.data?.events || []);
+        return;
+      }
+      const taskBtn = e.target.closest("[data-task-group-toggle]");
+      if (taskBtn) {
+        const key = taskBtn.getAttribute("data-task-group-toggle");
+        const i = state.collapsedTaskStreams.indexOf(key);
+        if (i >= 0) state.collapsedTaskStreams.splice(i, 1);
+        else state.collapsedTaskStreams.push(key);
+        writeJson("concord.collapsedTaskStreams", state.collapsedTaskStreams);
+        renderTimeline(state.data?.events || []);
+      }
+    });
+  }
+
+  function buildTaskTimelineGroups(allEvents, filteredEvents) {
+    const tasks = state.data?.tasks || [];
+    const taskById = new Map(tasks.map((t) => [t.task_id, t]));
+    const earliestEventIso = new Map();
+    for (const ev of allEvents) {
+      if (!ev.task_id || !ev.created_at) continue;
+      const prev = earliestEventIso.get(ev.task_id);
+      if (!prev || new Date(ev.created_at).getTime() < new Date(prev).getTime()) {
+        earliestEventIso.set(ev.task_id, ev.created_at);
+      }
+    }
+
+    const groupMap = new Map();
+    for (const ev of filteredEvents) {
+      const key = ev.task_id || "__unassigned__";
+      let grp = groupMap.get(key);
+      if (!grp) {
+        const task = ev.task_id ? taskById.get(ev.task_id) || null : null;
+        const startIso = task?.created_at || earliestEventIso.get(key) || ev.created_at || "";
+        const parsedMs = startIso ? new Date(startIso).getTime() : NaN;
+        grp = {
+          key,
+          task,
+          startIso,
+          startMs: Number.isNaN(parsedMs) ? 0 : parsedMs,
+          items: [],
+        };
+        groupMap.set(key, grp);
+      }
+      grp.items.push(ev);
+    }
+
+    const groups = [...groupMap.values()];
+    for (const g of groups) {
+      // 单任务内部按正序展示生命周期（认领 → 更新 → 交接 → 收尾）
+      g.items.sort((a, b) => {
+        const ta = new Date(a.created_at || 0).getTime();
+        const tb = new Date(b.created_at || 0).getTime();
+        if (ta !== tb) return ta - tb;
+        return (Number(a.id) || 0) - (Number(b.id) || 0);
+      });
+    }
+
+    groups.sort((a, b) => {
+      if (a.key === "__unassigned__" && b.key !== "__unassigned__") return 1;
+      if (b.key === "__unassigned__" && a.key !== "__unassigned__") return -1;
+      if (a.startMs !== b.startMs) {
+        return state.timelineTaskOrder === "asc" ? a.startMs - b.startMs : b.startMs - a.startMs;
+      }
+      return a.key.localeCompare(b.key);
+    });
+
+    return groups;
+  }
+
+  const TASK_DETAIL_ICON_SVG =
+    '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"' +
+    ' stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<rect x="2" y="2.5" width="12" height="11" rx="2"/>' +
+    '<path d="M10 2.5v11"/><path d="M4.5 6h3"/><path d="M4.5 9h3"/></svg>';
+
   function renderTimeline(events) {
+    bindTimelineEvents();
+    const taskById = new Map((state.data?.tasks || []).map((t) => [t.task_id, t]));
     const filtered = events.filter((ev) => {
       if (state.activityKind !== "all" && classifyEvent(ev) !== state.activityKind) return false;
-      return matchesFilter(ev);
+      if (matchesFilter(ev)) return true;
+      if (state.activityView === "task" && ev.task_id) {
+        const t = taskById.get(ev.task_id);
+        if (t && matchesFilter(t)) return true;
+      }
+      return false;
     });
     els.tabEventsCount.textContent = String(filtered.length);
 
     if (!filtered.length) {
-      els.timelineList.innerHTML = '<div class="empty">暂无符合条件的活动事件</div>';
+      syncTimelineControlState([]);
+      const emptyHtml = '<div class="empty">暂无符合条件的活动事件</div>';
+      if (els.timelineList.dataset.lastHtml !== emptyHtml) {
+        els.timelineList.dataset.lastHtml = emptyHtml;
+        els.timelineList.innerHTML = emptyHtml;
+      }
       return;
     }
 
     const actorMap = taskAgentMap();
-    const blocks = [];
-    let prevDay = null;
-    for (const ev of filtered) {
-      const dk = localDayKey(ev.created_at);
-      if (dk && dk !== prevDay) {
-        blocks.push('<div class="stream-day">' + esc(fmtDayLabel(ev.created_at)) + "</div>");
-        prevDay = dk;
-      }
-      blocks.push(renderStreamItem(ev, actorMap));
-    }
-    els.timelineList.innerHTML = blocks.join("");
+    let nextHtml = "";
 
-    els.timelineList.querySelectorAll("[data-jump-task]").forEach((btn) => {
-      btn.addEventListener("click", () => jumpToTask(btn.getAttribute("data-jump-task")));
-    });
-    els.timelineList.querySelectorAll("[data-overlap-toggle]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.getAttribute("data-overlap-toggle");
-        if (state.expandedOverlaps.has(id)) state.expandedOverlaps.delete(id);
-        else state.expandedOverlaps.add(id);
-        renderTimeline(state.data?.events || []);
-      });
-    });
+    if (state.activityView === "task") {
+      const groups = buildTaskTimelineGroups(events, filtered);
+      const visibleKeys = groups.map((g) => g.key);
+      syncTimelineControlState(visibleKeys);
+
+      const renderTaskGroupCard = (g) => {
+        const collapsed = state.collapsedTaskStreams.includes(g.key);
+        const t = g.task;
+        const isUnassigned = g.key === "__unassigned__";
+        const title = isUnassigned ? "未关联任务事件" : t?.title || g.key;
+        const owner = t ? t.assigned_agent_id || t.agent_id || "" : actorMap.get(g.key) || "";
+        const statusHtml = isUnassigned
+          ? '<span class="status-pill is-other"><span class="status-dot"></span>未关联</span>'
+          : t
+          ? statusPillHtml(t.status)
+          : '<span class="status-pill is-other"><span class="status-dot"></span>历史任务</span>';
+        const startLabel = g.startIso ? "开始 " + fmtShort(g.startIso) : "开始时间未知";
+
+        return (
+          '<section class="stream-task-group' + (collapsed ? " is-collapsed" : "") + '" data-task-group="' + esc(g.key) + '">' +
+          '<div class="stream-task-head-wrap">' +
+          '<button type="button" class="stream-task-head is-toggle" data-task-group-toggle="' + esc(g.key) + '"' +
+          ' aria-expanded="' + (collapsed ? "false" : "true") + '">' +
+          '<span class="stream-task-head-left">' +
+          GROUP_CHEVRON_SVG +
+          statusHtml +
+          '<span class="stream-task-title-wrap">' +
+          '<span class="stream-task-title" title="' + esc(title) + '">' + esc(title) + "</span>" +
+          '<span class="stream-task-sub">' +
+          (isUnassigned ? "" : '<span class="stream-task-id mono" title="' + esc(g.key) + '">' + esc(g.key) + "</span>") +
+          (owner
+            ? '<span class="stream-task-owner" title="' + esc(owner) + '">' + agentIconHtml(owner) + "<span>" + esc(agentShortName(owner)) + "</span></span>"
+            : "") +
+          "</span></span></span>" +
+          '<span class="stream-task-head-right">' +
+          '<span class="stream-task-start mono" title="开始时间: ' + esc(fmtFull(g.startIso)) + '">' + esc(startLabel) + "</span>" +
+          '<span class="count mono">' + g.items.length + " 条</span>" +
+          "</span></button>" +
+          (isUnassigned
+            ? ""
+            : '<button type="button" class="stream-task-open" data-jump-task="' + esc(g.key) + '" aria-label="查看任务详情" title="查看任务详情">' + TASK_DETAIL_ICON_SVG + "</button>") +
+          "</div>" +
+          (collapsed
+            ? ""
+            : '<div class="stream-task-items">' + g.items.map((ev) => renderStreamItem(ev, actorMap, { showTaskLink: false })).join("") + "</div>") +
+          "</section>"
+        );
+      };
+
+      const dayGroups = [];
+      let curDay = null;
+      for (const g of groups) {
+        const dk = g.startIso ? localDayKey(g.startIso) || "unknown" : "unknown";
+        if (!curDay || curDay.key !== dk) {
+          curDay = {
+            key: dk,
+            label: g.startIso ? fmtDayLabel(g.startIso) || "未知日期" : "未知日期",
+            tasks: [],
+          };
+          dayGroups.push(curDay);
+        }
+        curDay.tasks.push(g);
+      }
+
+      nextHtml = dayGroups
+        .map((dg) => {
+          const dayCollapsed = state.collapsedTaskDays.includes(dg.key);
+          return (
+            '<section class="stream-day-group' + (dayCollapsed ? " is-collapsed" : "") + '" data-task-day="' + esc(dg.key) + '">' +
+            '<button type="button" class="stream-day is-toggle" data-task-day-toggle="' + esc(dg.key) + '"' +
+            ' aria-expanded="' + (dayCollapsed ? "false" : "true") + '">' +
+            '<span class="stream-day-left">' + GROUP_CHEVRON_SVG + "<span>" + esc(dg.label) + "</span></span>" +
+            '<span class="stream-day-count">' + dg.tasks.length + " 个任务</span>" +
+            "</button>" +
+            (dayCollapsed
+              ? ""
+              : '<div class="stream-day-items">' + dg.tasks.map(renderTaskGroupCard).join("") + "</div>") +
+            "</section>"
+          );
+        })
+        .join("");
+    } else {
+      syncTimelineControlState([]);
+      // 按本地日期分组，每组可独立收起 / 展开
+      const groups = [];
+      let current = null;
+      for (const ev of filtered) {
+        const dk = localDayKey(ev.created_at) || "unknown";
+        if (!current || current.key !== dk) {
+          current = { key: dk, label: fmtDayLabel(ev.created_at) || "未知日期", items: [] };
+          groups.push(current);
+        }
+        current.items.push(ev);
+      }
+
+      nextHtml = groups
+        .map((g) => {
+          const collapsed = state.collapsedDays.includes(g.key);
+          return (
+            '<section class="stream-day-group' + (collapsed ? " is-collapsed" : "") + '" data-day="' + esc(g.key) + '">' +
+            '<button type="button" class="stream-day is-toggle" data-day-toggle="' + esc(g.key) + '"' +
+            ' aria-expanded="' + (collapsed ? "false" : "true") + '">' +
+            '<span class="stream-day-left">' + GROUP_CHEVRON_SVG + "<span>" + esc(g.label) + "</span></span>" +
+            '<span class="stream-day-count">' + g.items.length + " 条</span>" +
+            "</button>" +
+            (collapsed
+              ? ""
+              : '<div class="stream-day-items">' + g.items.map((ev) => renderStreamItem(ev, actorMap)).join("") + "</div>") +
+            "</section>"
+          );
+        })
+        .join("");
+    }
+
+    if (els.timelineList.dataset.lastHtml !== nextHtml) {
+      els.timelineList.dataset.lastHtml = nextHtml;
+      els.timelineList.innerHTML = nextHtml;
+    }
   }
 
   // ---- 任务状态语义（轻量胶囊 + 筛选分组）----
@@ -1722,6 +2364,7 @@
     completed: { cls: "is-done", label: "已完成", group: "done" },
     complete: { cls: "is-done", label: "已完成", group: "done" },
     done: { cls: "is-done", label: "已完成", group: "done" },
+    closed: { cls: "is-done", label: "已关闭", group: "done" },
     blocked: { cls: "is-blocked", label: "阻塞", group: "other" },
   };
 
@@ -1792,11 +2435,12 @@
 
     if (!filtered.length) {
       els.tasksTableWrap.innerHTML = '<div class="empty">当前没有符合条件的任务</div>';
-      renderTaskDetail(null);
+      if (!state.drawerOpen) renderTaskDetail(null);
+      else renderTaskDetail(tasks.find((t) => t.task_id === state.selectedTaskId) || null);
       return;
     }
 
-    if (!state.selectedTaskId || !filtered.some((t) => t.task_id === state.selectedTaskId)) {
+    if (!state.drawerOpen && (!state.selectedTaskId || !filtered.some((t) => t.task_id === state.selectedTaskId))) {
       state.selectedTaskId = filtered[0].task_id;
     }
 
@@ -1861,7 +2505,10 @@
       });
     });
 
-    const selectedTask = filtered.find((t) => t.task_id === state.selectedTaskId) || null;
+    const selectedTask =
+      tasks.find((t) => t.task_id === state.selectedTaskId) ||
+      filtered.find((t) => t.task_id === state.selectedTaskId) ||
+      null;
     renderTaskDetail(selectedTask);
   }
 
@@ -1878,8 +2525,12 @@
   function renderTaskDetail(task) {
     if (!task) {
       els.detailTitle.textContent = "Task Context";
-      els.detailSubtitle.textContent = "请选择上方任务";
-      els.taskDetail.innerHTML = '<div class="empty">点击任务行以查看声明文件、Handoff、测试与风险记录。</div>';
+      els.detailSubtitle.textContent = "请选择任务";
+      const emptyHtml = '<div class="empty">点击任务以查看声明文件、Handoff、测试与风险记录。</div>';
+      if (els.taskDetail.dataset.lastHtml !== emptyHtml) {
+        els.taskDetail.dataset.lastHtml = emptyHtml;
+        els.taskDetail.innerHTML = emptyHtml;
+      }
       return;
     }
 
@@ -1917,7 +2568,7 @@
           .join("")}</ul>`
       : '<span class="hint">无进度更新</span>';
 
-    els.taskDetail.innerHTML = `
+    const nextHtml = `
       <div class="detail-grid">
         <div>
           <div class="kv-label">Agent / 负责人</div>
@@ -1937,6 +2588,10 @@
       <div><div class="kv-label">Handoffs / 交接记录</div>${handoffsHtml}</div>
       <div><div class="kv-label">进度更新（Updates）</div>${updatesHtml}</div>
     `;
+    if (els.taskDetail.dataset.lastHtml !== nextHtml) {
+      els.taskDetail.dataset.lastHtml = nextHtml;
+      els.taskDetail.innerHTML = nextHtml;
+    }
   }
 
   // 窄屏抽屉是全屏的，锁住背景滚动防止滚动穿透
@@ -1950,9 +2605,15 @@
 
   function applyDrawerState() {
     const drawer = document.getElementById("task-drawer");
+    const backdrop = document.getElementById("drawer-backdrop");
     if (!drawer) return;
     drawer.classList.toggle("is-open", state.drawerOpen);
     drawer.setAttribute("aria-hidden", state.drawerOpen ? "false" : "true");
+    if (backdrop) {
+      const showBackdrop = state.drawerOpen && state.activeTab !== "tasks";
+      backdrop.classList.toggle("is-open", showBackdrop);
+      backdrop.setAttribute("aria-hidden", showBackdrop ? "false" : "true");
+    }
     syncBodyScrollLock();
   }
 
@@ -1970,7 +2631,9 @@
 
   function initDrawer() {
     const closeBtn = document.getElementById("detail-close-btn");
+    const backdrop = document.getElementById("drawer-backdrop");
     if (closeBtn) closeBtn.addEventListener("click", closeDrawer);
+    if (backdrop) backdrop.addEventListener("click", closeDrawer);
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && state.drawerOpen) closeDrawer();
     });
@@ -2007,7 +2670,55 @@
     renderTasks(d.tasks || []);
   }
 
-  async function fetchState() {
+  let syncDepth = 0;
+  let syncHideTimer = null;
+  let syncDelayTimer = null;
+  let fetchInFlight = false;
+  let fetchQueued = false;
+  let fetchManualQueued = false;
+
+  function beginSyncFeedback(immediate) {
+    syncDepth += 1;
+    if (syncHideTimer) {
+      clearTimeout(syncHideTimer);
+      syncHideTimer = null;
+    }
+    if (immediate) {
+      els.refreshBtn.classList.add("is-syncing");
+    } else if (!syncDelayTimer && !els.refreshBtn.classList.contains("is-syncing")) {
+      syncDelayTimer = setTimeout(() => {
+        syncDelayTimer = null;
+        if (syncDepth > 0) els.refreshBtn.classList.add("is-syncing");
+      }, 180);
+    }
+  }
+
+  function endSyncFeedback(startedAt, minMs) {
+    syncDepth = Math.max(0, syncDepth - 1);
+    if (syncDepth > 0) return;
+    if (syncDelayTimer) {
+      clearTimeout(syncDelayTimer);
+      syncDelayTimer = null;
+    }
+    if (!els.refreshBtn.classList.contains("is-syncing")) return;
+    const remain = Math.max(0, minMs - (Date.now() - startedAt));
+    syncHideTimer = setTimeout(() => {
+      syncHideTimer = null;
+      if (syncDepth === 0) els.refreshBtn.classList.remove("is-syncing");
+    }, remain);
+  }
+
+  async function fetchState(opts = {}) {
+    const manual = Boolean(opts.manual);
+    if (fetchInFlight) {
+      fetchQueued = true;
+      if (manual) fetchManualQueued = true;
+      return;
+    }
+    fetchInFlight = true;
+    const initial = !state.data;
+    const startedAt = Date.now();
+    beginSyncFeedback(manual || initial);
     try {
       const res = await fetch("/api/state", { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -2016,12 +2727,117 @@
     } catch (err) {
       els.errorBanner.textContent = `读取 Concord 状态失败: ${err.message}`;
       els.errorBanner.classList.remove("hidden");
+    } finally {
+      fetchInFlight = false;
+      endSyncFeedback(startedAt, manual ? 520 : 0);
+      if (fetchQueued) {
+        const nextManual = fetchManualQueued;
+        fetchQueued = false;
+        fetchManualQueued = false;
+        fetchState({ manual: nextManual, reactive: true });
+      }
     }
   }
 
+  function updateLiveIndicator() {
+    if (!els.toggleLiveBtn || !els.liveLabel) return;
+    const paused = !state.live;
+    const fallback = state.live && state.streamMode === "fallback";
+    els.toggleLiveBtn.setAttribute("aria-pressed", state.live ? "true" : "false");
+    els.toggleLiveBtn.classList.toggle("is-paused", paused);
+    els.toggleLiveBtn.classList.toggle("is-fallback", fallback);
+
+    if (paused) {
+      els.liveLabel.textContent = "已暂停";
+      els.toggleLiveBtn.title = "实时同步已暂停，点击恢复";
+    } else if (state.streamMode === "live") {
+      els.liveLabel.textContent = "Live · 实时";
+      els.toggleLiveBtn.title = "事件驱动实时同步（已连接 /api/stream）";
+    } else if (state.streamMode === "fallback") {
+      els.liveLabel.textContent = "Live · 15s";
+      els.toggleLiveBtn.title = "实时流重连中，当前使用 15s 兜底轮询";
+    } else {
+      els.liveLabel.textContent = "Live · 连接中";
+      els.toggleLiveBtn.title = "正在连接事件流 /api/stream";
+    }
+  }
+
+  function stopFallbackPolling() {
+    if (state.timer) {
+      clearInterval(state.timer);
+      state.timer = null;
+    }
+  }
+
+  function startFallbackPolling() {
+    stopFallbackPolling();
+    if (state.live) {
+      state.timer = setInterval(() => fetchState({ reactive: true }), 15000);
+    }
+  }
+
+  function disconnectStream() {
+    if (state.eventSource) {
+      state.eventSource.close();
+      state.eventSource = null;
+    }
+    stopFallbackPolling();
+  }
+
+  function connectStream() {
+    disconnectStream();
+    if (!state.live) {
+      state.streamMode = "paused";
+      updateLiveIndicator();
+      return;
+    }
+    if (typeof window.EventSource !== "function") {
+      state.streamMode = "fallback";
+      updateLiveIndicator();
+      startFallbackPolling();
+      return;
+    }
+
+    state.streamMode = "connecting";
+    updateLiveIndicator();
+
+    const es = new EventSource("/api/stream");
+    state.eventSource = es;
+
+    const markLive = () => {
+      if (state.eventSource !== es || !state.live) return;
+      const recovered = state.hadStreamError;
+      state.hadStreamError = false;
+      state.streamMode = "live";
+      stopFallbackPolling();
+      updateLiveIndicator();
+      if (recovered) fetchState({ reactive: true });
+    };
+
+    es.onopen = markLive;
+    es.addEventListener("ready", markLive);
+    es.addEventListener("state_changed", () => {
+      if (state.live) fetchState({ reactive: true });
+    });
+    es.addEventListener("heartbeat", () => {
+      if (state.live && !document.hidden) fetchState({ reactive: true });
+    });
+    es.onerror = () => {
+      if (state.eventSource !== es || !state.live) return;
+      state.hadStreamError = true;
+      state.streamMode = "fallback";
+      updateLiveIndicator();
+      startFallbackPolling();
+    };
+  }
+
   function setupPolling() {
-    if (state.timer) clearInterval(state.timer);
-    if (state.live) state.timer = setInterval(fetchState, 3000);
+    if (state.live) connectStream();
+    else {
+      disconnectStream();
+      state.streamMode = "paused";
+      updateLiveIndicator();
+    }
   }
 
   document.querySelectorAll(".tab").forEach((tab) => {
@@ -2055,18 +2871,23 @@
 
   els.toggleLiveBtn.addEventListener("click", () => {
     state.live = !state.live;
-    els.toggleLiveBtn.setAttribute("aria-pressed", state.live ? "true" : "false");
-    els.toggleLiveBtn.classList.toggle("is-paused", !state.live);
-    els.liveLabel.textContent = state.live ? "Live · 3s" : "已暂停";
+    const guide = els.interactionGraph.querySelector(".graph-guide");
+    if (guide) guide.classList.toggle("is-paused", !state.live);
     setupPolling();
+    if (state.live) fetchState({ reactive: true });
   });
 
-  // 手动刷新：图标转一圈后重新拉取
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && state.live) {
+      fetchState({ reactive: true });
+    }
+  });
+
+  window.addEventListener("beforeunload", disconnectStream);
+
+  // 手动刷新：触发 Concord 共识加载动效并重新拉取
   els.refreshBtn.addEventListener("click", () => {
-    els.refreshBtn.classList.remove("is-spinning");
-    void els.refreshBtn.offsetWidth; // 强制回流以重启动画
-    els.refreshBtn.classList.add("is-spinning");
-    fetchState();
+    fetchState({ manual: true });
   });
 
   // `/` 聚焦搜索框，`Esc` 清空或失焦
@@ -2129,12 +2950,66 @@
     });
   }
 
+  function initTimelineControls() {
+    const viewSeg = document.getElementById("timeline-view-seg");
+    const sortSeg = document.getElementById("timeline-task-sort-seg");
+    const toggleAllBtn = document.getElementById("timeline-toggle-all-btn");
+
+    if (state.activityView !== "task") state.activityView = "time";
+    if (state.timelineTaskOrder !== "asc") state.timelineTaskOrder = "desc";
+
+    if (viewSeg) {
+      viewSeg.querySelectorAll("button").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.activityView = btn.getAttribute("data-view") === "task" ? "task" : "time";
+          writeText("concord.activityView", state.activityView);
+          renderTimeline(state.data?.events || []);
+        });
+      });
+    }
+
+    if (sortSeg) {
+      sortSeg.querySelectorAll("button").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.timelineTaskOrder = btn.getAttribute("data-sort") === "asc" ? "asc" : "desc";
+          writeText("concord.timelineTaskOrder", state.timelineTaskOrder);
+          renderTimeline(state.data?.events || []);
+        });
+      });
+    }
+
+    if (toggleAllBtn) {
+      toggleAllBtn.addEventListener("click", () => {
+        const keys = [...els.timelineList.querySelectorAll("[data-task-group-toggle]")]
+          .map((el) => el.getAttribute("data-task-group-toggle"))
+          .filter(Boolean);
+        if (!keys.length) return;
+        const allCollapsed = keys.every((k) => state.collapsedTaskStreams.includes(k));
+        if (allCollapsed) {
+          const removeSet = new Set(keys);
+          state.collapsedTaskStreams = state.collapsedTaskStreams.filter((k) => !removeSet.has(k));
+        } else {
+          const set = new Set(state.collapsedTaskStreams);
+          keys.forEach((k) => set.add(k));
+          state.collapsedTaskStreams = [...set];
+        }
+        writeJson("concord.collapsedTaskStreams", state.collapsedTaskStreams);
+        renderTimeline(state.data?.events || []);
+      });
+    }
+
+    syncTimelineControlState([]);
+  }
+
+  initTheme();
   initSidebar();
   initGraphControls();
   initGraphCanvas();
   initGraphCollapse();
+  initAlertsCollapse();
   initGraphSummary();
   initThreadSort();
+  initTimelineControls();
   initDrawer();
   initSearchShortcut();
 
