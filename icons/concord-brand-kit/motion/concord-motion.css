@@ -21,22 +21,30 @@
     @keyframes dotPop { 0% { opacity: 0; transform: scale(0); } 100% { opacity: 1; transform: scale(1); } }
 
 /* 2. Agent Relay */
-    .mode-relay .concord-ring { animation: slowOrbit 18s linear infinite; }
-    .mode-relay .c-dot-0 { animation: relayPulse 2.4s ease-in-out 0s infinite; }
-    .mode-relay .c-dot-1 { animation: relayPulse 2.4s ease-in-out -0.8s infinite; }
-    .mode-relay .c-dot-2 { animation: relayPulse 2.4s ease-in-out -1.6s infinite; }
-    .mode-relay .c-arm-0 { animation: armGlow 2.4s ease-in-out 0s infinite; }
-    .mode-relay .c-arm-1 { animation: armGlow 2.4s ease-in-out -0.8s infinite; }
-    .mode-relay .c-arm-2 { animation: armGlow 2.4s ease-in-out -1.6s infinite; }
-    @keyframes slowOrbit { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
-    @keyframes relayPulse { 0%, 100% { transform: scale(0.88); opacity: 0.48; } 35% { transform: scale(1.14); opacity: 1; } 70% { transform: scale(0.92); opacity: 0.62; } }
-    @keyframes armGlow { 0%, 100% { opacity: 0.65; } 35% { opacity: 1; } 70% { opacity: 0.76; } }
+.mode-relay {
+  transform-origin: 47.656% 50%;
+  will-change: transform;
+  animation: slowOrbit 12s linear infinite;
+}
+.mode-relay .c-dot-0 { animation: relayPulse 2.4s ease-in-out 0s infinite; }
+.mode-relay .c-dot-1 { animation: relayPulse 2.4s ease-in-out -0.8s infinite; }
+.mode-relay .c-dot-2 { animation: relayPulse 2.4s ease-in-out -1.6s infinite; }
+.mode-relay .c-arm-0 { animation: armGlow 2.4s ease-in-out 0s infinite; }
+.mode-relay .c-arm-1 { animation: armGlow 2.4s ease-in-out -0.8s infinite; }
+.mode-relay .c-arm-2 { animation: armGlow 2.4s ease-in-out -1.6s infinite; }
+@keyframes slowOrbit { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+@keyframes relayPulse { 0%, 100% { transform: scale(0.88); opacity: 0.48; } 50% { transform: scale(1.12); opacity: 1; } }
+@keyframes armGlow { 0%, 100% { opacity: 0.62; } 50% { opacity: 1; } }
 
 /* 3. Consensus Spinner */
-    .mode-loading .concord-ring { animation: continuousSpin 1.8s linear infinite; }
-    .mode-loading .c-dot { animation: dotBreathe 1.8s ease-in-out infinite; }
-    @keyframes continuousSpin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
-    @keyframes dotBreathe { 0%, 100% { transform: scale(0.9); opacity: 0.78; } 50% { transform: scale(1.06); opacity: 1; } }
+.mode-loading {
+  transform-origin: 47.656% 50%;
+  will-change: transform;
+  animation: continuousSpin 1.8s linear infinite;
+}
+.mode-loading .c-dot { animation: dotBreathe 1.8s ease-in-out infinite; }
+@keyframes continuousSpin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+@keyframes dotBreathe { 0%, 100% { transform: scale(0.9); opacity: 0.78; } 50% { transform: scale(1.06); opacity: 1; } }
 
 /* 4. Topbar Hover Micro-Interaction */
 .concord-hover-spin svg {
@@ -47,6 +55,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .concord-ring, .c-arm, .c-dot { animation: none !important; }
+  .mode-relay, .mode-loading, .concord-ring, .c-arm, .c-dot { animation: none !important; }
   .concord-hover-spin svg { transition: none !important; }
 }

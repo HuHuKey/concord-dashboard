@@ -248,46 +248,47 @@
   }
 
   /* Mode 2: Agent Relay — subtle 120° clockwise handoff pulse between the 3 Agents */
-  .mode-relay .concord-ring {
-    animation: slowOrbit 18s linear infinite;
+  .mode-relay {
+    transform-origin: 47.656% 50%;
+    will-change: transform;
+    animation: slowOrbit 12s linear infinite;
   }
-  .mode-relay .c-dot-0 { animation: relayPulse 2.1s ease-in-out 0s infinite; }
-  .mode-relay .c-dot-1 { animation: relayPulse 2.1s ease-in-out 0.7s infinite; }
-  .mode-relay .c-dot-2 { animation: relayPulse 2.1s ease-in-out 1.4s infinite; }
-  .mode-relay .c-arm-0 { animation: armGlow 2.1s ease-in-out 0s infinite; }
-  .mode-relay .c-arm-1 { animation: armGlow 2.1s ease-in-out 0.7s infinite; }
-  .mode-relay .c-arm-2 { animation: armGlow 2.1s ease-in-out 1.4s infinite; }
+  .mode-relay .c-dot-0 { animation: relayPulse 2.4s ease-in-out 0s infinite; }
+  .mode-relay .c-dot-1 { animation: relayPulse 2.4s ease-in-out -0.8s infinite; }
+  .mode-relay .c-dot-2 { animation: relayPulse 2.4s ease-in-out -1.6s infinite; }
+  .mode-relay .c-arm-0 { animation: armGlow 2.4s ease-in-out 0s infinite; }
+  .mode-relay .c-arm-1 { animation: armGlow 2.4s ease-in-out -0.8s infinite; }
+  .mode-relay .c-arm-2 { animation: armGlow 2.4s ease-in-out -1.6s infinite; }
 
   @keyframes slowOrbit {
-    to { transform: rotate(360deg); }
+    0%   { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
   }
   @keyframes relayPulse {
-    0%, 100% { transform: scale(0.86); opacity: 0.42; }
-    28%      { transform: scale(1.16); opacity: 1; }
-    58%      { transform: scale(0.94); opacity: 0.72; }
+    0%, 100% { transform: scale(0.88); opacity: 0.48; }
+    50%      { transform: scale(1.12); opacity: 1; }
   }
   @keyframes armGlow {
     0%, 100% { opacity: 0.62; }
-    28%      { opacity: 1; }
-    58%      { opacity: 0.82; }
+    50%      { opacity: 1; }
   }
 
-  /* Mode 3: Consensus Spinner — weighted 120° stepped rotation for Loading / Sync */
-  .mode-loading .concord-ring {
-    animation: stepSpin 2.4s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+  /* Mode 3: Consensus Spinner — continuous GPU-composited rotation for Loading / Sync */
+  .mode-loading {
+    transform-origin: 47.656% 50%;
+    will-change: transform;
+    animation: continuousSpin 1.8s linear infinite;
   }
   .mode-loading .c-dot {
-    animation: dotBreathe 1.2s ease-in-out infinite alternate;
+    animation: dotBreathe 1.8s ease-in-out infinite;
   }
-  @keyframes stepSpin {
-    0%   { transform: rotate(0deg) scale(1); }
-    33%  { transform: rotate(120deg) scale(0.96); }
-    66%  { transform: rotate(240deg) scale(1); }
-    100% { transform: rotate(360deg) scale(1); }
+  @keyframes continuousSpin {
+    0%   { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
   }
   @keyframes dotBreathe {
-    0%   { transform: scale(0.88); opacity: 0.75; }
-    100% { transform: scale(1.06); opacity: 1; }
+    0%, 100% { transform: scale(0.9); opacity: 0.78; }
+    50%      { transform: scale(1.06); opacity: 1; }
   }
 
   .toast {

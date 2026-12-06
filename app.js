@@ -1161,40 +1161,56 @@
     const top = [...recent.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
     const agentMap = new Map((agents || []).map((a) => [a.agent_id, a]));
 
-    els.interactionGraph.innerHTML = `
-      <div class="graph-guide ${state.live ? "" : "is-paused"}">
-        <div class="graph-guide-emblem" aria-hidden="true">
-          ${concordLogoSvg("c-guide", "mode-relay")}
-        </div>
-        <div class="graph-guide-text">
-          <div class="graph-guide-title">尚未选择 Agent</div>
-          <div class="graph-guide-hint">请在左侧选择一个 Agent，查看以它为中心的局部协作拓扑</div>
-        </div>
-        ${
-          top.length
-            ? `<div class="graph-guide-chips">${top
-                .map(([id]) => {
-                  const info = agentMap.get(id);
-                  const online = info ? isOnline(info) : false;
-                  return `<button type="button" class="graph-guide-chip" data-agent="${esc(id)}">
-                    ${agentIconHtml(id)}
-                    <span class="dot ${online ? "is-online" : ""}"></span>
-                    <span>${esc(agentShortName(id))}</span>
-                  </button>`;
-                })
-                .join("")}</div>`
-            : ""
-        }
-      </div>
-    `;
+    const chipsHtml = top
+      .map(([id]) => {
+        const info = agentMap.get(id);
+        const online = info ? isOnline(info) : false;
+        return `<button type="button" class="graph-guide-chip" data-agent="${esc(id)}">
+          ${agentIconHtml(id)}
+          <span class="dot ${online ? "is-online" : ""}"></span>
+          <span>${esc(agentShortName(id))}</span>
+        </button>`;
+      })
+      .join("");
 
-    els.interactionGraph.querySelectorAll(".graph-guide-chip").forEach((btn) => {
-      btn.addEventListener("click", () => {
+    els.interactionGraph.dataset.lastGraphHtml = "";
+
+    // 复用已有 .graph-guide 及其 SVG 实例，避免心跳/刷新重建 DOM 打断循环动画
+    let guide = els.interactionGraph.querySelector(".graph-guide");
+    if (!guide) {
+      els.interactionGraph.innerHTML = `
+        <div class="graph-guide ${state.live ? "" : "is-paused"}">
+          <div class="graph-guide-emblem" aria-hidden="true">
+            ${concordLogoSvg("c-guide", "mode-relay")}
+          </div>
+          <div class="graph-guide-text">
+            <div class="graph-guide-title">尚未选择 Agent</div>
+            <div class="graph-guide-hint">请在左侧选择一个 Agent，查看以它为中心的局部协作拓扑</div>
+          </div>
+          <div class="graph-guide-chips"></div>
+        </div>
+      `;
+      guide = els.interactionGraph.querySelector(".graph-guide");
+      const chipsWrap = guide.querySelector(".graph-guide-chips");
+      chipsWrap.addEventListener("click", (e) => {
+        const btn = e.target.closest(".graph-guide-chip");
+        if (!btn) return;
         state.selectedAgent = btn.getAttribute("data-agent");
         state.selectedPair = null;
         render();
       });
-    });
+    } else {
+      guide.classList.toggle("is-paused", !state.live);
+    }
+
+    const chipsWrap = guide.querySelector(".graph-guide-chips");
+    if (chipsWrap) {
+      chipsWrap.classList.toggle("hidden", !top.length);
+      if (chipsWrap.dataset.lastHtml !== chipsHtml) {
+        chipsWrap.dataset.lastHtml = chipsHtml;
+        chipsWrap.innerHTML = chipsHtml;
+      }
+    }
   }
 
   // 焦点节点：禁止清除 Agent 筛选
@@ -1432,33 +1448,36 @@
   function renderGraphSummary(agents, messages) {
     const el = document.getElementById("graph-summary");
     if (!el) return;
+    let nextHtml;
     if (state.selectedAgent) {
-      el.innerHTML = "<span>当前：<strong>" + esc(agentShortName(state.selectedAgent)) + "</strong></span>";
-      return;
-    }
-    const recent = new Map();
-    for (const m of messages) {
-      for (const id of [m.sender_agent_id, m.recipient_agent_id]) {
-        if (!id) continue;
-        const ts = new Date(m.created_at || 0).getTime() || 0;
-        recent.set(id, Math.max(recent.get(id) ?? 0, ts));
+      nextHtml = "<span>当前：<strong>" + esc(agentShortName(state.selectedAgent)) + "</strong></span>";
+    } else {
+      const recent = new Map();
+      for (const m of messages) {
+        for (const id of [m.sender_agent_id, m.recipient_agent_id]) {
+          if (!id) continue;
+          const ts = new Date(m.created_at || 0).getTime() || 0;
+          recent.set(id, Math.max(recent.get(id) ?? 0, ts));
+        }
       }
+      const top = [...recent.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+      nextHtml = !top.length
+        ? "<span>未选择 Agent</span>"
+        : top
+            .map((entry) => {
+              const id = entry[0];
+              return (
+                '<button type="button" class="graph-summary-chip" data-agent="' + esc(id) + '">' +
+                agentIconHtml(id) +
+                "<span>" + esc(agentShortName(id)) + "</span></button>"
+              );
+            })
+            .join("");
     }
-    const top = [...recent.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
-    if (!top.length) {
-      el.innerHTML = "<span>未选择 Agent</span>";
-      return;
+    if (el.dataset.lastHtml !== nextHtml) {
+      el.dataset.lastHtml = nextHtml;
+      el.innerHTML = nextHtml;
     }
-    el.innerHTML = top
-      .map((entry) => {
-        const id = entry[0];
-        return (
-          '<button type="button" class="graph-summary-chip" data-agent="' + esc(id) + '">' +
-          agentIconHtml(id) +
-          "<span>" + esc(agentShortName(id)) + "</span></button>"
-        );
-      })
-      .join("");
   }
 
   function applyGraphCollapsed() {
@@ -1491,8 +1510,12 @@
 
     if (ego.hop1.length === 0) {
       graphLayout = null;
-      els.interactionGraph.innerHTML =
+      const emptyGraphHtml =
         '<div class="graph-empty">该 Agent 在当前时间窗口内暂无跨端交互，试试切换到「全部」窗口。</div>';
+      if (els.interactionGraph.dataset.lastGraphHtml !== emptyGraphHtml) {
+        els.interactionGraph.dataset.lastGraphHtml = emptyGraphHtml;
+        els.interactionGraph.innerHTML = emptyGraphHtml;
+      }
       return;
     }
 
@@ -1598,7 +1621,7 @@
       })
       .join("");
 
-    els.interactionGraph.innerHTML =
+    const nextGraphHtml =
       '<svg class="graph-svg" width="100%" height="100%" role="img" aria-label="以 ' +
       esc(agentShortName(center)) + ' 为中心的协作拓扑">' +
       "<defs>" +
@@ -1627,6 +1650,11 @@
       '<button type="button" data-zoom="out" title="缩小">−</button>' +
       '<button type="button" data-zoom="reset" title="复位">复位</button>' +
       "</div>";
+
+    if (els.interactionGraph.dataset.lastGraphHtml !== nextGraphHtml) {
+      els.interactionGraph.dataset.lastGraphHtml = nextGraphHtml;
+      els.interactionGraph.innerHTML = nextGraphHtml;
+    }
 
     if (pendingFit && fitGraphToView()) pendingFit = false;
   }
@@ -1833,7 +1861,11 @@
       : "按时间正序 · 自动关联回复引用";
 
     if (!ordered.length) {
-      els.messagesList.innerHTML = '<div class="empty">暂无符合条件的消息记录</div>';
+      const emptyMsgHtml = '<div class="empty">暂无符合条件的消息记录</div>';
+      if (els.messagesList.dataset.lastHtml !== emptyMsgHtml) {
+        els.messagesList.dataset.lastHtml = emptyMsgHtml;
+        els.messagesList.innerHTML = emptyMsgHtml;
+      }
       return;
     }
 
@@ -1854,7 +1886,10 @@
       blocks.push(renderChatMessage(m, selfId, msgById));
     }
 
-    els.messagesList.innerHTML = blocks.join("");
+    const nextMsgHtml = blocks.join("");
+    if (els.messagesList.dataset.lastHtml === nextMsgHtml) return;
+    els.messagesList.dataset.lastHtml = nextMsgHtml;
+    els.messagesList.innerHTML = nextMsgHtml;
 
     els.messagesList.querySelectorAll("[data-expand]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2407,19 +2442,23 @@
       const g = taskStatusMeta(t.status).group;
       if (counts[g] != null) counts[g] += 1;
     }
-    host.innerHTML = TASK_STATUS_PILLS.map(([key, label]) => {
+    const nextPillsHtml = TASK_STATUS_PILLS.map(([key, label]) => {
       const on = state.taskStatusFilter === key;
       return (
         '<button type="button" class="pill' + (on ? " active" : "") + '" data-task-status="' + key + '"' +
         ' aria-pressed="' + (on ? "true" : "false") + '">' + label + " (" + counts[key] + ")</button>"
       );
     }).join("");
-    host.querySelectorAll("[data-task-status]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.taskStatusFilter = btn.getAttribute("data-task-status") || "all";
-        renderTasks(state.data?.tasks || []);
+    if (host.dataset.lastHtml !== nextPillsHtml) {
+      host.dataset.lastHtml = nextPillsHtml;
+      host.innerHTML = nextPillsHtml;
+      host.querySelectorAll("[data-task-status]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.taskStatusFilter = btn.getAttribute("data-task-status") || "all";
+          renderTasks(state.data?.tasks || []);
+        });
       });
-    });
+    }
   }
 
   function renderTasks(tasks) {
@@ -2434,7 +2473,11 @@
     els.tabTasksCount.textContent = String(filtered.length);
 
     if (!filtered.length) {
-      els.tasksTableWrap.innerHTML = '<div class="empty">当前没有符合条件的任务</div>';
+      const emptyTasksHtml = '<div class="empty">当前没有符合条件的任务</div>';
+      if (els.tasksTableWrap.dataset.lastHtml !== emptyTasksHtml) {
+        els.tasksTableWrap.dataset.lastHtml = emptyTasksHtml;
+        els.tasksTableWrap.innerHTML = emptyTasksHtml;
+      }
       if (!state.drawerOpen) renderTaskDetail(null);
       else renderTaskDetail(tasks.find((t) => t.task_id === state.selectedTaskId) || null);
       return;
@@ -2444,7 +2487,7 @@
       state.selectedTaskId = filtered[0].task_id;
     }
 
-    els.tasksTableWrap.innerHTML = `
+    const nextTasksHtml = `
       <table>
         <thead>
           <tr>
@@ -2490,20 +2533,25 @@
       </table>
     `;
 
-    els.tasksTableWrap.querySelectorAll(".task-row").forEach((row) => {
-      const select = () => {
-        state.selectedTaskId = row.getAttribute("data-task");
-        openDrawer();
-        renderTasks(tasks);
-      };
-      row.addEventListener("click", select);
-      row.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          select();
-        }
+    if (els.tasksTableWrap.dataset.lastHtml !== nextTasksHtml) {
+      els.tasksTableWrap.dataset.lastHtml = nextTasksHtml;
+      els.tasksTableWrap.innerHTML = nextTasksHtml;
+
+      els.tasksTableWrap.querySelectorAll(".task-row").forEach((row) => {
+        const select = () => {
+          state.selectedTaskId = row.getAttribute("data-task");
+          openDrawer();
+          renderTasks(tasks);
+        };
+        row.addEventListener("click", select);
+        row.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            select();
+          }
+        });
       });
-    });
+    }
 
     const selectedTask =
       tasks.find((t) => t.task_id === state.selectedTaskId) ||
@@ -2854,9 +2902,14 @@
     });
   });
 
+  let filterDebounceTimer = null;
   els.filterInput.addEventListener("input", (e) => {
     state.filterText = e.target.value;
-    render();
+    if (filterDebounceTimer) clearTimeout(filterDebounceTimer);
+    filterDebounceTimer = setTimeout(() => {
+      filterDebounceTimer = null;
+      render();
+    }, 120);
   });
 
   els.clearAgentBtn.addEventListener("click", () => {

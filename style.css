@@ -293,8 +293,12 @@ html, body {
 @keyframes concordArmIn2 { 0% { opacity: 0; transform: translate(-19px, 11px); } 100% { opacity: 1; transform: translate(0, 0); } }
 @keyframes concordDotPop { 0% { opacity: 0; transform: scale(0); } 100% { opacity: 1; transform: scale(1); } }
 
-/* 负向相位偏移 + 首尾对称关键帧，保证 t=0 起即处于平滑循环且首尾帧无跳变 */
-.mode-relay .concord-ring { animation: concordSlowOrbit 18s linear infinite; }
+/* 旋转直接作用于 SVG 容器走 GPU 合成层；12s = 2.4s * 5 与三相接力周期整倍对齐，首尾无跳变 */
+.concord-logo.mode-relay {
+  transform-origin: 47.656% 50%;
+  will-change: transform;
+  animation: concordSlowOrbit 12s linear infinite;
+}
 .mode-relay .c-dot-0 { animation: concordRelayPulse 2.4s ease-in-out 0s infinite; }
 .mode-relay .c-dot-1 { animation: concordRelayPulse 2.4s ease-in-out -0.8s infinite; }
 .mode-relay .c-dot-2 { animation: concordRelayPulse 2.4s ease-in-out -1.6s infinite; }
@@ -308,17 +312,19 @@ html, body {
 }
 @keyframes concordRelayPulse {
   0%, 100% { transform: scale(0.88); opacity: 0.48; }
-  35% { transform: scale(1.14); opacity: 1; }
-  70% { transform: scale(0.92); opacity: 0.62; }
+  50% { transform: scale(1.12); opacity: 1; }
 }
 @keyframes concordArmGlow {
-  0%, 100% { opacity: 0.65; }
-  35% { opacity: 1; }
-  70% { opacity: 0.76; }
+  0%, 100% { opacity: 0.62; }
+  50% { opacity: 1; }
 }
 
-/* 连续线性旋转 + 同周期正弦式呼吸，首尾 0%/100% 位姿与速度完全一致 */
-.mode-loading .concord-ring { animation: concordContinuousSpin 1.8s linear infinite; }
+/* 连续线性旋转 + 同周期正弦式呼吸，走 GPU 合成层且首尾位姿与速度完全一致 */
+.concord-logo.mode-loading {
+  transform-origin: 47.656% 50%;
+  will-change: transform;
+  animation: concordContinuousSpin 1.8s linear infinite;
+}
 .mode-loading .c-dot { animation: concordDotBreathe 1.8s ease-in-out infinite; }
 
 @keyframes concordContinuousSpin {
@@ -337,10 +343,14 @@ html, body {
   transform: rotate(120deg);
 }
 
+.is-paused .concord-logo.mode-relay,
 .is-paused .mode-relay .concord-ring,
 .is-paused .mode-relay .c-dot,
 .is-paused .mode-relay .c-arm {
   animation-play-state: paused;
+}
+.is-paused .concord-logo.mode-relay {
+  will-change: auto;
 }
 
 .brand-name {
@@ -529,6 +539,7 @@ html, body {
 .live-toggle:hover { background: var(--surface-subtle-hover); }
 .live-toggle.is-paused { color: var(--muted); }
 .live-toggle.is-paused .dot { background: var(--idle); animation: none; }
+.live-toggle.is-paused .dot::after { animation: none; opacity: 0; }
 .live-toggle.is-fallback .dot { background: var(--warn-dot); }
 
 .live-group .updated-at {
@@ -647,6 +658,7 @@ html, body {
 }
 
 .dot {
+  position: relative;
   width: 8px;
   height: 8px;
   border-radius: 999px;
@@ -654,16 +666,31 @@ html, body {
   flex-shrink: 0;
 }
 
-.dot-live { background: var(--ok); animation: live-breathe 2.4s ease-in-out infinite; }
+.dot-live {
+  background: var(--ok);
+}
+
+.dot-live::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: rgba(16, 185, 129, 0.45);
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: live-breathe 2.4s ease-out infinite;
+}
 
 @keyframes live-breathe {
-  0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.45); }
-  50% { opacity: 0.72; box-shadow: 0 0 0 4px rgba(16, 185, 129, 0); }
+  0% { transform: scale(1); opacity: 0.65; }
+  70% { transform: scale(2.1); opacity: 0; }
+  100% { transform: scale(2.1); opacity: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dot-live { animation: none; }
+  .dot-live, .dot-live::after { animation: none; }
   .icon-btn.is-spinning .refresh-icon { animation: none; }
+  .concord-logo.mode-relay, .concord-logo.mode-loading,
   .concord-ring, .c-arm, .c-dot { animation: none !important; }
   .concord-hover-spin svg { transition: none !important; }
 }
@@ -1026,7 +1053,17 @@ html, body {
 
 .agent-status.is-online {
   background: var(--status-online);
-  animation: agent-pulse 2.6s ease-in-out infinite;
+}
+
+.agent-status.is-online::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  background: rgba(16, 185, 129, 0.38);
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: agent-pulse 2.6s ease-out infinite;
 }
 
 .agent-card.is-selected .agent-status {
@@ -1034,12 +1071,13 @@ html, body {
 }
 
 @keyframes agent-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.34); }
-  50% { box-shadow: 0 0 0 3px rgba(16, 185, 129, 0); }
+  0% { transform: scale(1); opacity: 0.6; }
+  70% { transform: scale(1.75); opacity: 0; }
+  100% { transform: scale(1.75); opacity: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .agent-status.is-online { animation: none; }
+  .agent-status.is-online, .agent-status.is-online::after { animation: none; }
 }
 
 /* 折叠态：选中头像加 2px 主题色外环 */
@@ -1866,7 +1904,6 @@ html, body {
   fill: var(--graph-pill-bg);
   stroke: var(--graph-pill-border);
   stroke-width: 1;
-  filter: drop-shadow(0 1px 2px var(--graph-shadow-color));
   transition: fill 0.15s ease, stroke 0.15s ease;
 }
 
