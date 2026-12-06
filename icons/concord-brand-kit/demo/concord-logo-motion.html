@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Concord — Logo Motion System</title>
+<style>
+  :root {
+    --bg: #f8fafc;
+    --surface: #ffffff;
+    --ink: #0f172a;
+    --muted: #64748b;
+    --border: rgba(15, 23, 42, 0.09);
+    --pill-bg: #f1f5f9;
+    --pill-active-bg: #0f172a;
+    --pill-active-fg: #ffffff;
+    --dot-grid: rgba(15, 23, 42, 0.08);
+  }
+  [data-theme="dark"] {
+    --bg: #090d16;
+    --surface: #111827;
+    --ink: #f8fafc;
+    --muted: #94a3b8;
+    --border: rgba(255, 255, 255, 0.1);
+    --pill-bg: #1e293b;
+    --pill-active-bg: #f8fafc;
+    --pill-active-fg: #090d16;
+    --dot-grid: rgba(255, 255, 255, 0.08);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Inter", "PingFang SC", system-ui, -apple-system, sans-serif;
+    transition: background 0.25s ease, color 0.25s ease;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 28px 20px 44px;
+    gap: 20px;
+  }
+
+  /* Top control bar */
+  .header {
+    width: 100%;
+    max-width: 820px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .title-block h1 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .title-block p {
+    margin: 3px 0 0;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .seg {
+    display: inline-flex;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--pill-bg);
+    border: 1px solid var(--border);
+    gap: 2px;
+  }
+  .seg button, .btn {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 6px 12px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: all 0.16s ease;
+  }
+  .seg button.active {
+    background: var(--pill-active-bg);
+    color: var(--pill-active-fg);
+    box-shadow: 0 1px 3px rgba(0,0,0,0.12);
+  }
+  .seg button:hover:not(.active), .btn:hover {
+    color: var(--ink);
+  }
+  .btn {
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--ink);
+  }
+
+  /* Main stage */
+  .stage {
+    width: 100%;
+    max-width: 820px;
+    min-height: 340px;
+    border-radius: 18px;
+    background-color: var(--surface);
+    background-image: radial-gradient(var(--dot-grid) 1px, transparent 1px);
+    background-size: 20px 20px;
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    padding: 36px 24px 28px;
+    gap: 18px;
+  }
+  .logo-hero {
+    width: 168px;
+    height: 168px;
+    color: var(--ink);
+    cursor: pointer;
+  }
+  .mode-caption {
+    text-align: center;
+    max-width: 460px;
+  }
+  .mode-caption strong {
+    display: block;
+    font-size: 13.5px;
+    margin-bottom: 4px;
+  }
+  .mode-caption span {
+    font-size: 12.5px;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+  .stage-actions {
+    position: absolute;
+    right: 16px;
+    bottom: 16px;
+    display: flex;
+    gap: 8px;
+  }
+
+  /* Real topbar hover preview card */
+  .context-card {
+    width: 100%;
+    max-width: 820px;
+    border-radius: 14px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    padding: 16px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 14px;
+  }
+  .mock-topbar {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .mock-topbar svg {
+    width: 26px;
+    height: 26px;
+    color: var(--ink);
+    transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .mock-topbar:hover svg {
+    transform: rotate(120deg);
+  }
+  .mock-topbar .brand {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .mock-topbar .slash {
+    color: var(--muted);
+    opacity: 0.45;
+    font-weight: 300;
+  }
+  .mock-topbar .repo {
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .hint-pill {
+    font-size: 12px;
+    color: var(--muted);
+    background: var(--pill-bg);
+    padding: 5px 10px;
+    border-radius: 999px;
+  }
+
+  /* =========================================================
+     CONCORD MOTION SYSTEM (Pure CSS — Zero Dependencies)
+     ========================================================= */
+  .c-dot {
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+  .c-arm {
+    transform-box: view-box;
+    transform-origin: 122px 128px;
+  }
+
+  /* Mode 1: Huddle Intro — 3 C-arms converge from 120° apart, then 3 Agent dots spring-pop */
+  .mode-intro .concord-ring {
+    animation: concordRingSettle 1.05s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .mode-intro .c-arm-0 { animation: armIn0 0.85s cubic-bezier(0.22, 1, 0.36, 1) both; }
+  .mode-intro .c-arm-1 { animation: armIn1 0.85s cubic-bezier(0.22, 1, 0.36, 1) 0.08s both; }
+  .mode-intro .c-arm-2 { animation: armIn2 0.85s cubic-bezier(0.22, 1, 0.36, 1) 0.16s both; }
+  .mode-intro .c-dot-0 { animation: dotPop 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) 0.48s both; }
+  .mode-intro .c-dot-1 { animation: dotPop 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) 0.58s both; }
+  .mode-intro .c-dot-2 { animation: dotPop 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) 0.68s both; }
+
+  @keyframes concordRingSettle {
+    0%   { transform: rotate(-48deg) scale(0.92); }
+    100% { transform: rotate(0deg) scale(1); }
+  }
+  @keyframes armIn0 {
+    0%   { opacity: 0; transform: translate(0px, -22px); }
+    100% { opacity: 1; transform: translate(0, 0); }
+  }
+  @keyframes armIn1 {
+    0%   { opacity: 0; transform: translate(19px, 11px); }
+    100% { opacity: 1; transform: translate(0, 0); }
+  }
+  @keyframes armIn2 {
+    0%   { opacity: 0; transform: translate(-19px, 11px); }
+    100% { opacity: 1; transform: translate(0, 0); }
+  }
+  @keyframes dotPop {
+    0%   { opacity: 0; transform: scale(0); }
+    100% { opacity: 1; transform: scale(1); }
+  }
+
+  /* Mode 2: Agent Relay — subtle 120° clockwise handoff pulse between the 3 Agents */
+  .mode-relay .concord-ring {
+    animation: slowOrbit 18s linear infinite;
+  }
+  .mode-relay .c-dot-0 { animation: relayPulse 2.1s ease-in-out 0s infinite; }
+  .mode-relay .c-dot-1 { animation: relayPulse 2.1s ease-in-out 0.7s infinite; }
+  .mode-relay .c-dot-2 { animation: relayPulse 2.1s ease-in-out 1.4s infinite; }
+  .mode-relay .c-arm-0 { animation: armGlow 2.1s ease-in-out 0s infinite; }
+  .mode-relay .c-arm-1 { animation: armGlow 2.1s ease-in-out 0.7s infinite; }
+  .mode-relay .c-arm-2 { animation: armGlow 2.1s ease-in-out 1.4s infinite; }
+
+  @keyframes slowOrbit {
+    to { transform: rotate(360deg); }
+  }
+  @keyframes relayPulse {
+    0%, 100% { transform: scale(0.86); opacity: 0.42; }
+    28%      { transform: scale(1.16); opacity: 1; }
+    58%      { transform: scale(0.94); opacity: 0.72; }
+  }
+  @keyframes armGlow {
+    0%, 100% { opacity: 0.62; }
+    28%      { opacity: 1; }
+    58%      { opacity: 0.82; }
+  }
+
+  /* Mode 3: Consensus Spinner — weighted 120° stepped rotation for Loading / Sync */
+  .mode-loading .concord-ring {
+    animation: stepSpin 2.4s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+  }
+  .mode-loading .c-dot {
+    animation: dotBreathe 1.2s ease-in-out infinite alternate;
+  }
+  @keyframes stepSpin {
+    0%   { transform: rotate(0deg) scale(1); }
+    33%  { transform: rotate(120deg) scale(0.96); }
+    66%  { transform: rotate(240deg) scale(1); }
+    100% { transform: rotate(360deg) scale(1); }
+  }
+  @keyframes dotBreathe {
+    0%   { transform: scale(0.88); opacity: 0.75; }
+    100% { transform: scale(1.06); opacity: 1; }
+  }
+
+  .toast {
+    position: fixed;
+    bottom: 20px;
+    left: 50%;
+    transform: translateX(-50%) translateY(16px);
+    background: var(--ink);
+    color: var(--bg);
+    font-size: 12.5px;
+    padding: 8px 14px;
+    border-radius: 999px;
+    opacity: 0;
+    pointer-events: none;
+    transition: all 0.2s ease;
+  }
+  .toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div class="title-block">
+      <h1>Concord — 品牌动效系统</h1>
+      <p>基于「三 C 围圈 · 三 Agent 达成共识」理念的零依赖纯 CSS + SVG 动效</p>
+    </div>
+    <div class="controls">
+      <div class="seg" id="mode-seg">
+        <button type="button" class="active" data-mode="intro">汇聚入场</button>
+        <button type="button" data-mode="relay">接力协同</button>
+        <button type="button" data-mode="loading">共识加载</button>
+      </div>
+      <button type="button" class="btn" id="theme-btn">深色预览</button>
+    </div>
+  </div>
+
+  <div class="stage">
+    <svg id="hero-svg" class="logo-hero mode-intro" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" title="点击重播动效">
+  <defs>
+<mask id="cm-m0">
+      <rect width="256" height="256" fill="#ffffff"/>
+      <path d="M 202.68 93.50 C 226.54 105.56 223.00 142.93 195.02 174.32 C 167.05 205.71 126.66 217.62 107.68 200.09 C 97.01 190.24 112.30 174.41 122.96 184.26 C 132.66 192.83 158.07 181.83 177.92 160.47 C 197.78 139.12 203.53 116.58 190.38 111.74 C 177.42 105.18 189.72 86.95 202.68 93.50 Z" fill="#000000" stroke="#000000" stroke-width="11" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="126.50" cy="76.50" r="23.00" fill="#000000"/>
+    </mask>
+<mask id="cm-m1">
+      <rect width="256" height="256" fill="#ffffff"/>
+      <path d="M 111.54 215.12 C 89.17 229.75 58.57 208.00 45.37 168.08 C 32.18 128.16 42.05 87.22 66.73 79.55 C 80.59 75.24 86.66 96.39 72.79 100.70 C 60.52 104.81 57.34 132.33 65.91 160.20 C 74.48 188.07 91.12 204.32 101.90 195.35 C 114.05 187.40 123.69 207.18 111.54 215.12 Z" fill="#000000" stroke="#000000" stroke-width="11" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="164.35" cy="157.65" r="23.00" fill="#000000"/>
+    </mask>
+<mask id="cm-m2">
+      <rect width="256" height="256" fill="#ffffff"/>
+      <path d="M 51.78 75.38 C 51.13 63.73 57.41 53.56 69.32 46.98 C 81.24 40.40 97.87 37.90 115.80 40.01 C 130.22 41.70 129.84 63.70 115.42 62.01 C 103.12 60.00 91.95 60.43 84.19 63.20 C 76.43 65.97 72.69 70.88 73.73 76.92 C 74.53 91.41 52.59 89.88 51.78 75.38 Z" fill="#000000" stroke="#000000" stroke-width="11" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="75.15" cy="149.85" r="23.00" fill="#000000"/>
+    </mask>
+  </defs>
+  <g class="concord-ring" style="transform-origin: 122px 128px;">
+    <g class="c-unit c-u0">
+      <g class="c-arm c-arm-0"><path d="M 51.78 75.38 C 50.30 48.69 84.43 33.07 125.60 41.60 C 166.77 50.13 197.29 79.15 191.59 104.36 C 188.39 118.52 167.05 113.20 170.25 99.04 C 172.82 86.35 150.58 69.84 122.16 63.33 C 93.74 56.82 71.34 63.10 73.73 76.92 C 74.53 91.41 52.59 89.88 51.78 75.38 Z" fill="currentColor" mask="url(#cm-m0)"/></g>
+      <circle class="c-dot c-dot-0" cx="126.50" cy="76.50" r="17.5" fill="currentColor"/>
+    </g>
+    <g class="c-unit c-u1">
+      <g class="c-arm c-arm-1"><path d="M 202.68 93.50 C 226.54 105.56 223.00 142.93 195.02 174.32 C 167.05 205.71 126.66 217.62 107.68 200.09 C 97.01 190.24 112.30 174.41 122.96 184.26 C 132.66 192.83 158.07 181.83 177.92 160.47 C 197.78 139.12 203.53 116.58 190.38 111.74 C 177.42 105.18 189.72 86.95 202.68 93.50 Z" fill="currentColor" mask="url(#cm-m1)"/></g>
+      <circle class="c-dot c-dot-1" cx="164.35" cy="157.65" r="17.5" fill="currentColor"/>
+    </g>
+    <g class="c-unit c-u2">
+      <g class="c-arm c-arm-2"><path d="M 111.54 215.12 C 89.17 229.75 58.57 208.00 45.37 168.08 C 32.18 128.16 42.05 87.22 66.73 79.55 C 80.59 75.24 86.66 96.39 72.79 100.70 C 60.52 104.81 57.34 132.33 65.91 160.20 C 74.48 188.07 91.12 204.32 101.90 195.35 C 114.05 187.40 123.69 207.18 111.54 215.12 Z" fill="currentColor" mask="url(#cm-m2)"/></g>
+      <circle class="c-dot c-dot-2" cx="75.15" cy="149.85" r="17.5" fill="currentColor"/>
+    </g>
+  </g>
+    </svg>
+    <div class="mode-caption" id="mode-caption">
+      <strong>汇聚入场（Huddle Intro）</strong>
+      <span>三条 C 弧从 120° 方向旋入咬合锁定，三颗 Agent 圆点依次轻弹就位，适合首次打开看板或欢迎页。</span>
+    </div>
+    <div class="stage-actions">
+      <button type="button" class="btn" id="replay-btn">重播</button>
+      <button type="button" class="btn" id="copy-svg-btn">复制 favicon.svg</button>
+    </div>
+  </div>
+
+  <div class="context-card">
+    <div class="mock-topbar" title="把鼠标悬停在图标上试试 120° 对称微交互">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+<mask id="mini-m0">
+      <rect width="256" height="256" fill="#ffffff"/>
+      <path d="M 202.68 93.50 C 226.54 105.56 223.00 142.93 195.02 174.32 C 167.05 205.71 126.66 217.62 107.68 200.09 C 97.01 190.24 112.30 174.41 122.96 184.26 C 132.66 192.83 158.07 181.83 177.92 160.47 C 197.78 139.12 203.53 116.58 190.38 111.74 C 177.42 105.18 189.72 86.95 202.68 93.50 Z" fill="#000000" stroke="#000000" stroke-width="11" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="126.50" cy="76.50" r="23.00" fill="#000000"/>
+    </mask>
+<mask id="mini-m1">
+      <rect width="256" height="256" fill="#ffffff"/>
+      <path d="M 111.54 215.12 C 89.17 229.75 58.57 208.00 45.37 168.08 C 32.18 128.16 42.05 87.22 66.73 79.55 C 80.59 75.24 86.66 96.39 72.79 100.70 C 60.52 104.81 57.34 132.33 65.91 160.20 C 74.48 188.07 91.12 204.32 101.90 195.35 C 114.05 187.40 123.69 207.18 111.54 215.12 Z" fill="#000000" stroke="#000000" stroke-width="11" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="164.35" cy="157.65" r="23.00" fill="#000000"/>
+    </mask>
+<mask id="mini-m2">
+      <rect width="256" height="256" fill="#ffffff"/>
+      <path d="M 51.78 75.38 C 51.13 63.73 57.41 53.56 69.32 46.98 C 81.24 40.40 97.87 37.90 115.80 40.01 C 130.22 41.70 129.84 63.70 115.42 62.01 C 103.12 60.00 91.95 60.43 84.19 63.20 C 76.43 65.97 72.69 70.88 73.73 76.92 C 74.53 91.41 52.59 89.88 51.78 75.38 Z" fill="#000000" stroke="#000000" stroke-width="11" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="75.15" cy="149.85" r="23.00" fill="#000000"/>
+    </mask>
+  </defs>
+  <g class="concord-ring" style="transform-origin: 122px 128px;">
+    <g class="c-unit c-u0">
+      <g class="c-arm c-arm-0"><path d="M 51.78 75.38 C 50.30 48.69 84.43 33.07 125.60 41.60 C 166.77 50.13 197.29 79.15 191.59 104.36 C 188.39 118.52 167.05 113.20 170.25 99.04 C 172.82 86.35 150.58 69.84 122.16 63.33 C 93.74 56.82 71.34 63.10 73.73 76.92 C 74.53 91.41 52.59 89.88 51.78 75.38 Z" fill="currentColor" mask="url(#mini-m0)"/></g>
+      <circle class="c-dot c-dot-0" cx="126.50" cy="76.50" r="17.5" fill="currentColor"/>
+    </g>
+    <g class="c-unit c-u1">
+      <g class="c-arm c-arm-1"><path d="M 202.68 93.50 C 226.54 105.56 223.00 142.93 195.02 174.32 C 167.05 205.71 126.66 217.62 107.68 200.09 C 97.01 190.24 112.30 174.41 122.96 184.26 C 132.66 192.83 158.07 181.83 177.92 160.47 C 197.78 139.12 203.53 116.58 190.38 111.74 C 177.42 105.18 189.72 86.95 202.68 93.50 Z" fill="currentColor" mask="url(#mini-m1)"/></g>
+      <circle class="c-dot c-dot-1" cx="164.35" cy="157.65" r="17.5" fill="currentColor"/>
+    </g>
+    <g class="c-unit c-u2">
+      <g class="c-arm c-arm-2"><path d="M 111.54 215.12 C 89.17 229.75 58.57 208.00 45.37 168.08 C 32.18 128.16 42.05 87.22 66.73 79.55 C 80.59 75.24 86.66 96.39 72.79 100.70 C 60.52 104.81 57.34 132.33 65.91 160.20 C 74.48 188.07 91.12 204.32 101.90 195.35 C 114.05 187.40 123.69 207.18 111.54 215.12 Z" fill="currentColor" mask="url(#mini-m2)"/></g>
+      <circle class="c-dot c-dot-2" cx="75.15" cy="149.85" r="17.5" fill="currentColor"/>
+    </g>
+  </g>
+      </svg>
+      <span class="brand">Concord</span>
+      <span class="slash">/</span>
+      <span class="repo">StockPrediction</span>
+    </div>
+    <span class="hint-pill">鼠标悬停左侧图标 → 触发 120° 顺滑微旋转</span>
+  </div>
+
+  <div class="toast" id="toast">已复制到剪贴板</div>
+
+<script>
+  const CAPTIONS = {
+    intro: [
+      "汇聚入场（Huddle Intro）",
+      "三条 C 弧从 120° 方向旋入咬合锁定，三颗 Agent 圆点依次轻弹就位，适合首次打开看板或欢迎页。"
+    ],
+    relay: [
+      "接力协同（Agent Relay）",
+      "三颗 Agent 圆点按 120° 顺时针接力呼吸律动，搭配极缓公转，适合 Live 3s 实时同步或后台协作态。"
+    ],
+    loading: [
+      "共识加载（Consensus Spinner）",
+      "每拍精确旋转 120°（恰好对齐自身三重对称轴），克制有分量，可直接替代默认 Loading 转圈。"
+    ]
+  };
+  const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>Concord</title>
+  <style>
+    .concord-fill { fill: #0F172A; }
+    @media (prefers-color-scheme: dark) {
+      .concord-fill { fill: #FFFFFF; }
+    }
+  </style>
+  <defs>
+    <mask id="f2-m0">
+      <rect width="256" height="256" fill="#ffffff"/>
+      <path d="M 202.68 93.50 C 226.54 105.56 223.00 142.93 195.02 174.32 C 167.05 205.71 126.66 217.62 107.68 200.09 C 97.01 190.24 112.30 174.41 122.96 184.26 C 132.66 192.83 158.07 181.83 177.92 160.47 C 197.78 139.12 203.53 116.58 190.38 111.74 C 177.42 105.18 189.72 86.95 202.68 93.50 Z" fill="#000000" stroke="#000000" stroke-width="11" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="126.50" cy="76.50" r="23.00" fill="#000000"/>
+    </mask>
+    <mask id="f2-m1">
+      <rect width="256" height="256" fill="#ffffff"/>
+      <path d="M 111.54 215.12 C 89.17 229.75 58.57 208.00 45.37 168.08 C 32.18 128.16 42.05 87.22 66.73 79.55 C 80.59 75.24 86.66 96.39 72.79 100.70 C 60.52 104.81 57.34 132.33 65.91 160.20 C 74.48 188.07 91.12 204.32 101.90 195.35 C 114.05 187.40 123.69 207.18 111.54 215.12 Z" fill="#000000" stroke="#000000" stroke-width="11" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="164.35" cy="157.65" r="23.00" fill="#000000"/>
+    </mask>
+    <mask id="f2-m2">
+      <rect width="256" height="256" fill="#ffffff"/>
+      <path d="M 51.78 75.38 C 51.13 63.73 57.41 53.56 69.32 46.98 C 81.24 40.40 97.87 37.90 115.80 40.01 C 130.22 41.70 129.84 63.70 115.42 62.01 C 103.12 60.00 91.95 60.43 84.19 63.20 C 76.43 65.97 72.69 70.88 73.73 76.92 C 74.53 91.41 52.59 89.88 51.78 75.38 Z" fill="#000000" stroke="#000000" stroke-width="11" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="75.15" cy="149.85" r="23.00" fill="#000000"/>
+    </mask>
+  </defs>
+  <path d="M 51.78 75.38 C 50.30 48.69 84.43 33.07 125.60 41.60 C 166.77 50.13 197.29 79.15 191.59 104.36 C 188.39 118.52 167.05 113.20 170.25 99.04 C 172.82 86.35 150.58 69.84 122.16 63.33 C 93.74 56.82 71.34 63.10 73.73 76.92 C 74.53 91.41 52.59 89.88 51.78 75.38 Z" class="concord-fill" mask="url(#f2-m0)"/>
+  <path d="M 202.68 93.50 C 226.54 105.56 223.00 142.93 195.02 174.32 C 167.05 205.71 126.66 217.62 107.68 200.09 C 97.01 190.24 112.30 174.41 122.96 184.26 C 132.66 192.83 158.07 181.83 177.92 160.47 C 197.78 139.12 203.53 116.58 190.38 111.74 C 177.42 105.18 189.72 86.95 202.68 93.50 Z" class="concord-fill" mask="url(#f2-m1)"/>
+  <path d="M 111.54 215.12 C 89.17 229.75 58.57 208.00 45.37 168.08 C 32.18 128.16 42.05 87.22 66.73 79.55 C 80.59 75.24 86.66 96.39 72.79 100.70 C 60.52 104.81 57.34 132.33 65.91 160.20 C 74.48 188.07 91.12 204.32 101.90 195.35 C 114.05 187.40 123.69 207.18 111.54 215.12 Z" class="concord-fill" mask="url(#f2-m2)"/>
+  <circle cx="126.50" cy="76.50" r="17.5" class="concord-fill"/>
+  <circle cx="164.35" cy="157.65" r="17.5" class="concord-fill"/>
+  <circle cx="75.15" cy="149.85" r="17.5" class="concord-fill"/>
+</svg>
+`;
+
+  const hero = document.getElementById("hero-svg");
+  const caption = document.getElementById("mode-caption");
+  let currentMode = "intro";
+
+  function applyMode(mode) {
+    currentMode = mode;
+    hero.classList.remove("mode-intro", "mode-relay", "mode-loading");
+    void hero.getBoundingClientRect();
+    hero.classList.add("mode-" + mode);
+    const [t, desc] = CAPTIONS[mode];
+    caption.innerHTML = "<strong>" + t + "</strong><span>" + desc + "</span>";
+  }
+
+  document.querySelectorAll("#mode-seg button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#mode-seg button").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      applyMode(btn.dataset.mode);
+    });
+  });
+
+  document.getElementById("replay-btn").addEventListener("click", () => applyMode(currentMode));
+  hero.addEventListener("click", () => applyMode(currentMode));
+
+  const themeBtn = document.getElementById("theme-btn");
+  themeBtn.addEventListener("click", () => {
+    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+    document.documentElement.setAttribute("data-theme", isDark ? "light" : "dark");
+    themeBtn.textContent = isDark ? "深色预览" : "浅色预览";
+  });
+
+  const toast = document.getElementById("toast");
+  document.getElementById("copy-svg-btn").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(FAVICON_SVG);
+      toast.textContent = "已复制自适应黑白 favicon.svg";
+    } catch {
+      toast.textContent = "请直接下载已导出的 concord-favicon.svg";
+    }
+    toast.classList.add("show");
+    setTimeout(() => toast.classList.remove("show"), 1800);
+  });
+</script>
+</body>
+</html>

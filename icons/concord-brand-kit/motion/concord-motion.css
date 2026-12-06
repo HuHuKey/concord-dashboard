@@ -1,0 +1,52 @@
+/* Concord Logo Motion System (Zero Dependencies)
+   Usage: Add class "mode-intro", "mode-relay", or "mode-loading" to the inline Concord SVG,
+   or add "concord-hover-spin" to the topbar logo wrapper for the 120-deg hover micro-interaction. */
+
+.concord-ring { transform-box: view-box; transform-origin: 122px 128px; }
+.c-dot { transform-box: fill-box; transform-origin: center; }
+.c-arm { transform-box: view-box; transform-origin: 122px 128px; }
+
+/* 1. Huddle Intro */
+    .mode-intro .concord-ring { animation: concordRingSettle 1.05s cubic-bezier(0.22, 1, 0.36, 1) both; }
+    .mode-intro .c-arm-0 { animation: armIn0 0.85s cubic-bezier(0.22, 1, 0.36, 1) both; }
+    .mode-intro .c-arm-1 { animation: armIn1 0.85s cubic-bezier(0.22, 1, 0.36, 1) 0.08s both; }
+    .mode-intro .c-arm-2 { animation: armIn2 0.85s cubic-bezier(0.22, 1, 0.36, 1) 0.16s both; }
+    .mode-intro .c-dot-0 { animation: dotPop 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) 0.48s both; }
+    .mode-intro .c-dot-1 { animation: dotPop 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) 0.58s both; }
+    .mode-intro .c-dot-2 { animation: dotPop 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) 0.68s both; }
+    @keyframes concordRingSettle { 0% { transform: rotate(-48deg) scale(0.92); } 100% { transform: rotate(0deg) scale(1); } }
+    @keyframes armIn0 { 0% { opacity: 0; transform: translate(0px, -22px); } 100% { opacity: 1; transform: translate(0, 0); } }
+    @keyframes armIn1 { 0% { opacity: 0; transform: translate(19px, 11px); } 100% { opacity: 1; transform: translate(0, 0); } }
+    @keyframes armIn2 { 0% { opacity: 0; transform: translate(-19px, 11px); } 100% { opacity: 1; transform: translate(0, 0); } }
+    @keyframes dotPop { 0% { opacity: 0; transform: scale(0); } 100% { opacity: 1; transform: scale(1); } }
+
+/* 2. Agent Relay */
+    .mode-relay .concord-ring { animation: slowOrbit 18s linear infinite; }
+    .mode-relay .c-dot-0 { animation: relayPulse 2.4s ease-in-out 0s infinite; }
+    .mode-relay .c-dot-1 { animation: relayPulse 2.4s ease-in-out -0.8s infinite; }
+    .mode-relay .c-dot-2 { animation: relayPulse 2.4s ease-in-out -1.6s infinite; }
+    .mode-relay .c-arm-0 { animation: armGlow 2.4s ease-in-out 0s infinite; }
+    .mode-relay .c-arm-1 { animation: armGlow 2.4s ease-in-out -0.8s infinite; }
+    .mode-relay .c-arm-2 { animation: armGlow 2.4s ease-in-out -1.6s infinite; }
+    @keyframes slowOrbit { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    @keyframes relayPulse { 0%, 100% { transform: scale(0.88); opacity: 0.48; } 35% { transform: scale(1.14); opacity: 1; } 70% { transform: scale(0.92); opacity: 0.62; } }
+    @keyframes armGlow { 0%, 100% { opacity: 0.65; } 35% { opacity: 1; } 70% { opacity: 0.76; } }
+
+/* 3. Consensus Spinner */
+    .mode-loading .concord-ring { animation: continuousSpin 1.8s linear infinite; }
+    .mode-loading .c-dot { animation: dotBreathe 1.8s ease-in-out infinite; }
+    @keyframes continuousSpin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    @keyframes dotBreathe { 0%, 100% { transform: scale(0.9); opacity: 0.78; } 50% { transform: scale(1.06); opacity: 1; } }
+
+/* 4. Topbar Hover Micro-Interaction */
+.concord-hover-spin svg {
+  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.concord-hover-spin:hover svg {
+  transform: rotate(120deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .concord-ring, .c-arm, .c-dot { animation: none !important; }
+  .concord-hover-spin svg { transition: none !important; }
+}
