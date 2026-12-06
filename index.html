@@ -267,10 +267,10 @@
           </div>
         </div>
 
-        <div class="panel">
+        <div class="panel thread-panel">
           <div class="panel-head">
             <h2>跨端消息线程</h2>
-            <span class="hint" id="thread-subtitle">按时间正序 · 自动关联回复引用</span>
+            <span class="hint" id="thread-subtitle">最新在底部 · 上翻加载更早记录</span>
             <div class="thread-sort">
               <div class="seg" id="thread-order-seg">
                 <button type="button" data-order="asc" class="active">旧 → 新</button>
@@ -278,7 +278,13 @@
               </div>
             </div>
           </div>
-          <div id="messages-list" class="thread-list"></div>
+          <div class="thread-viewport">
+            <div id="messages-list" class="thread-list"></div>
+            <button id="thread-scroll-bottom-btn" class="thread-scroll-bottom hidden" type="button" aria-label="回到底部查看最新消息">
+              <span class="thread-scroll-arrow" aria-hidden="true">↓</span>
+              <span id="thread-scroll-bottom-label">回到底部</span>
+            </button>
+          </div>
         </div>
       </div>
 

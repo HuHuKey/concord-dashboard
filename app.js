@@ -1,7 +1,7 @@
 // Concord Dashboard entry point: wires modules, KPI strip, tabs, shortcuts, and lifecycle.
 import { registerActions } from "./js/actions.js";
 import { initGraphCanvas, initGraphCollapse, initGraphControls, initGraphSummary } from "./js/graph.js";
-import { initThreadSort, renderMessages } from "./js/messages.js";
+import { initThreadSort, renderMessages, syncMessagesScroll } from "./js/messages.js";
 import { initAlertsCollapse, initSidebar, refreshTooltipAfterRender, renderAgents, renderAlerts } from "./js/sidebar.js";
 import { els, state } from "./js/state.js";
 import { disconnectStream, fetchState, setupPolling } from "./js/stream.js";
@@ -21,6 +21,9 @@ function switchTab(name) {
   document.querySelectorAll(".tab-panel").forEach((panel) => {
     panel.classList.toggle("active", panel.id === `view-${name}`);
   });
+  if (name === "interactions") {
+    requestAnimationFrame(() => syncMessagesScroll());
+  }
 }
 
 function renderKpis(d) {

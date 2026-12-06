@@ -2080,12 +2080,105 @@ html, body {
   margin-left: auto;
 }
 
+.thread-viewport {
+  position: relative;
+}
+
 .thread-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  height: clamp(380px, 56vh, 660px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
   padding: 14px 16px 18px;
 }
+
+#topology-panel.is-collapsed ~ .thread-panel .thread-list,
+#topology-panel.is-empty ~ .thread-panel .thread-list {
+  height: clamp(440px, 64vh, 760px);
+}
+
+.thread-list::-webkit-scrollbar { width: 6px; }
+.thread-list::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
+}
+
+.thread-list > * { flex-shrink: 0; }
+.thread-spacer {
+  flex: 1 1 0%;
+  min-height: 0;
+}
+
+.thread-load-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 0 6px;
+}
+
+.thread-load-bar.is-end {
+  font-size: 11px;
+  color: var(--muted-faint);
+}
+
+.thread-load-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.thread-load-btn:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.thread-scroll-bottom {
+  position: absolute;
+  right: 18px;
+  bottom: 14px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: var(--card-shadow-hover);
+  cursor: pointer;
+  transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.thread-scroll-bottom:hover {
+  transform: translateY(-1px);
+  border-color: var(--accent);
+}
+
+.thread-scroll-bottom.has-unread {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.thread-scroll-bottom.hidden { display: none; }
 
 .chat-divider {
   display: flex;
@@ -3355,7 +3448,15 @@ tr.task-row.selected { background: var(--accent-soft); }
   .chat-bubble { max-width: calc(100% - 40px); min-width: 0; overflow-wrap: anywhere; }
   .chat-meta { flex-wrap: wrap; white-space: normal; }
   .chat-task-link { max-width: 100%; }
-  .thread-list { padding: 12px 10px 16px; }
+  .thread-list {
+    height: clamp(340px, 58vh, 540px);
+    padding: 12px 10px 16px;
+  }
+  #topology-panel.is-collapsed ~ .thread-panel .thread-list,
+  #topology-panel.is-empty ~ .thread-panel .thread-list {
+    height: clamp(380px, 64vh, 580px);
+  }
+  .thread-scroll-bottom { right: 12px; bottom: 10px; }
 
   /* 活动流：时间叠放在卡片上方，释放移动端卡片正文宽度 */
   .activity-stream { padding: 12px 10px; }
