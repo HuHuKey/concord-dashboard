@@ -34,10 +34,15 @@ function renderAgentCard(agent, opts = {}) {
 
   const task = agentTaskLine(agent);
   const branch = agentBranch(agent);
-  const channelTag =
-    state.selectedChannel === "all" && agent.channel_id && agent.channel_id !== "general"
-      ? agent.channel_id
-      : "";
+  const channelList = Array.isArray(agent.channel_ids) && agent.channel_ids.length
+    ? agent.channel_ids
+    : agent.channel_id
+      ? [agent.channel_id]
+      : [];
+  const channelTags =
+    state.selectedChannel === "all"
+      ? channelList.filter((c) => c && c !== "general")
+      : [];
   const age = fmtAge(agent.heartbeat_age_seconds);
   const alias = (agent.alias || "").trim();
   const shortId = agentShortId(agent.agent_id);
@@ -61,9 +66,9 @@ function renderAgentCard(agent, opts = {}) {
         </span>
         <span class="agent-row2 ${task.idle ? "is-idle" : ""}" title="${esc(task.text)}">${esc(task.text)}</span>
         ${
-          branch || channelTag
+          branch || channelTags.length
             ? `<span class="agent-row3">${
-                channelTag ? `<span class="agent-channel-tag">#${esc(channelTag)}</span>` : ""
+                channelTags.map((c) => `<span class="agent-channel-tag">#${esc(c)}</span>`).join("")
               }${branch ? `<span class="agent-branch" title="${esc(branch)}">⎇ ${esc(branch)}</span>` : ""}</span>`
             : ""
         }
@@ -96,10 +101,15 @@ function syncAgentCard(card, agent, opts = {}) {
   const isChild = Boolean(opts.isChild);
   const task = agentTaskLine(agent);
   const branch = agentBranch(agent);
-  const channelTag =
-    state.selectedChannel === "all" && agent.channel_id && agent.channel_id !== "general"
-      ? agent.channel_id
-      : "";
+  const channelList = Array.isArray(agent.channel_ids) && agent.channel_ids.length
+    ? agent.channel_ids
+    : agent.channel_id
+      ? [agent.channel_id]
+      : [];
+  const channelTags =
+    state.selectedChannel === "all"
+      ? channelList.filter((c) => c && c !== "general")
+      : [];
   const age = fmtAge(agent.heartbeat_age_seconds);
   const alias = (agent.alias || "").trim();
   const shortId = agentShortId(agent.agent_id);
@@ -149,9 +159,9 @@ function syncAgentCard(card, agent, opts = {}) {
   const bodyEl = card.querySelector(".agent-body");
   if (bodyEl) {
     let row3 = bodyEl.querySelector(".agent-row3");
-    if (branch || channelTag) {
+    if (branch || channelTags.length) {
       const nextHtml = `${
-        channelTag ? `<span class="agent-channel-tag">#${esc(channelTag)}</span>` : ""
+        channelTags.map((c) => `<span class="agent-channel-tag">#${esc(c)}</span>`).join("")
       }${branch ? `<span class="agent-branch" title="${esc(branch)}">⎇ ${esc(branch)}</span>` : ""}`;
       if (!row3) {
         row3 = document.createElement("span");

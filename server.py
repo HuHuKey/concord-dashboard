@@ -144,6 +144,37 @@ def _load_channels_config(concord_dir: Path) -> tuple[str, list[dict[str, Any]]]
     return default_ch, defs
 
 
+def _match_channels(
+    channel_defs: list[dict[str, Any]],
+    *,
+    agent_id: str | None = None,
+    alias: str | None = None,
+    branch: str | None = None,
+    task_id: str | None = None,
+) -> list[str]:
+    aid = (agent_id or "").strip()
+    al = (alias or "").strip()
+    br = (branch or "").strip()
+    tid = (task_id or "").strip()
+    matched: list[str] = []
+    for ch in channel_defs:
+        if ch.get("status") == "archived":
+            continue
+        m = ch.get("match") or {}
+        if not m:
+            continue
+        hit = (
+            (aid and aid in (m.get("agent_ids") or []))
+            or (al and al in (m.get("aliases") or []))
+            or (al and any(al.startswith(p) for p in (m.get("alias_prefixes") or []) if p))
+            or (br and any(br.startswith(p) for p in (m.get("branch_prefixes") or []) if p))
+            or (tid and any(tid.startswith(p) for p in (m.get("task_prefixes") or []) if p))
+        )
+        if hit and ch["channel_id"] not in matched:
+            matched.append(ch["channel_id"])
+    return matched
+
+
 def _match_channel(
     channel_defs: list[dict[str, Any]],
     *,
@@ -152,27 +183,14 @@ def _match_channel(
     branch: str | None = None,
     task_id: str | None = None,
 ) -> str | None:
-    aid = (agent_id or "").strip()
-    al = (alias or "").strip()
-    br = (branch or "").strip()
-    tid = (task_id or "").strip()
-    for ch in channel_defs:
-        if ch.get("status") == "archived":
-            continue
-        m = ch.get("match") or {}
-        if not m:
-            continue
-        if aid and aid in (m.get("agent_ids") or []):
-            return ch["channel_id"]
-        if al and al in (m.get("aliases") or []):
-            return ch["channel_id"]
-        if al and any(al.startswith(p) for p in (m.get("alias_prefixes") or []) if p):
-            return ch["channel_id"]
-        if br and any(br.startswith(p) for p in (m.get("branch_prefixes") or []) if p):
-            return ch["channel_id"]
-        if tid and any(tid.startswith(p) for p in (m.get("task_prefixes") or []) if p):
-            return ch["channel_id"]
-    return None
+    hits = _match_channels(
+        channel_defs,
+        agent_id=agent_id,
+        alias=alias,
+        branch=branch,
+        task_id=task_id,
+    )
+    return hits[0] if hits else None
 
 
 def load_concord_state(
@@ -211,7 +229,19 @@ def load_concord_state(
         conn.execute("PRAGMA query_only = ON")
         agent_cols = _table_columns(conn, "agents")
         has_channels_table = _table_exists(conn, "channels")
+        has_agent_channels_table = _table_exists(conn, "agent_channels")
         has_ephemeral_col = "is_ephemeral" in agent_cols
+
+        agent_channels_map: dict[str, list[str]] = {}
+        if has_agent_channels_table:
+            for row in conn.execute(
+                "SELECT agent_id, channel_id FROM agent_channels ORDER BY joined_at ASC, channel_id ASC"
+            ):
+                cid = (row["channel_id"] or "").strip()
+                if cid:
+                    agent_channels_map.setdefault(row["agent_id"], [])
+                    if cid not in agent_channels_map[row["agent_id"]]:
+                        agent_channels_map[row["agent_id"]].append(cid)
 
         endpoints_by_agent: dict[str, list[dict[str, Any]]] = {}
         for row in conn.execute("SELECT * FROM agent_endpoints ORDER BY updated_at DESC"):
@@ -304,6 +334,14 @@ def load_concord_state(
 
         all_agents: list[dict[str, Any]] = []
         agent_channel_map: dict[str, str] = {}
+        agent_task_channels_all: dict[str, list[str]] = {}
+        for t in all_tasks:
+            for owner_id in (t.get("agent_id"), t.get("assigned_agent_id")):
+                if owner_id and t["channel_id"] != default_channel_id:
+                    lst = agent_task_channels_all.setdefault(owner_id, [])
+                    if t["channel_id"] not in lst:
+                        lst.append(t["channel_id"])
+
         for row in conn.execute("SELECT * FROM agents ORDER BY first_seen ASC, agent_id ASC"):
             item = dict(row)
             aid = item["agent_id"]
@@ -327,17 +365,22 @@ def load_concord_state(
             )
 
             raw_ch = (item.get("channel_id") or "").strip()
-            if raw_ch and raw_ch != default_channel_id:
-                resolved_ch = raw_ch
-            elif is_ephemeral:
-                resolved_ch = default_channel_id
+            db_chs = agent_channels_map.get(aid, [])
+            explicit_non_default = [c for c in db_chs if c != default_channel_id]
+            if is_ephemeral:
+                resolved_channels = [default_channel_id]
+            elif len(db_chs) > 1 or explicit_non_default:
+                resolved_channels = list(dict.fromkeys(db_chs))
+            elif raw_ch and raw_ch != default_channel_id:
+                resolved_channels = [raw_ch]
             else:
-                resolved_ch = (
-                    _match_channel(channel_defs, agent_id=aid, alias=alias, branch=branch)
-                    or agent_task_channel_map.get(aid)
-                    or raw_ch
-                    or default_channel_id
-                )
+                matched_list = _match_channels(channel_defs, agent_id=aid, alias=alias, branch=branch)
+                for tc in agent_task_channels_all.get(aid, []):
+                    if tc not in matched_list:
+                        matched_list.append(tc)
+                resolved_channels = matched_list if matched_list else [raw_ch or default_channel_id]
+
+            resolved_ch = resolved_channels[0]
             agent_channel_map[aid] = resolved_ch
 
             # Empty unnamed ephemeral sessions unseen > 2h are hidden as pruned ghosts.
@@ -345,6 +388,7 @@ def load_concord_state(
                 continue
 
             item["channel_id"] = resolved_ch
+            item["channel_ids"] = resolved_channels
             item["parent_agent_id"] = item.get("parent_agent_id")
             item["is_ephemeral"] = is_ephemeral
             item["archived_at"] = item.get("archived_at")
@@ -469,15 +513,16 @@ def load_concord_state(
         return channels_map[cid]
 
     for a in all_agents:
-        ch = ensure_channel_entry(a["channel_id"])
-        if a["liveness"] == "archived":
-            ch["archived_count"] += 1
-        elif a["is_ephemeral"]:
-            ch["ephemeral_count"] += 1
-        elif a["liveness"] == "live":
-            ch["live_count"] += 1
-        else:
-            ch["offline_count"] += 1
+        for cid in a.get("channel_ids") or [a["channel_id"]]:
+            ch = ensure_channel_entry(cid)
+            if a["liveness"] == "archived":
+                ch["archived_count"] += 1
+            elif a["is_ephemeral"]:
+                ch["ephemeral_count"] += 1
+            elif a["liveness"] == "live":
+                ch["live_count"] += 1
+            else:
+                ch["offline_count"] += 1
 
     for t in all_tasks:
         ensure_channel_entry(t["channel_id"])["task_count"] += 1
@@ -485,7 +530,10 @@ def load_concord_state(
         ensure_channel_entry(m["channel_id"])["message_count"] += 1
 
     active_channel = channel if (channel and channel != "all") else None
-    scoped_agents = [a for a in all_agents if active_channel is None or a["channel_id"] == active_channel]
+    scoped_agents = [
+        a for a in all_agents
+        if active_channel is None or active_channel in (a.get("channel_ids") or [a["channel_id"]])
+    ]
     tasks = [t for t in all_tasks if active_channel is None or t["channel_id"] == active_channel]
     messages = [m for m in all_messages if active_channel is None or m["channel_id"] == active_channel][:200]
     events = [e for e in all_events if active_channel is None or e["channel_id"] == active_channel][:200]
@@ -751,6 +799,11 @@ class StateBroadcaster:
                 if _table_exists(conn, "channels")
                 else ()
             )
+            ac_sig = (
+                conn.execute("SELECT COUNT(*) FROM agent_channels").fetchone()
+                if _table_exists(conn, "agent_channels")
+                else ()
+            )
             ep_sig = conn.execute(
                 "SELECT COUNT(*), COALESCE(SUM(CASE WHEN status='connected' THEN 1 ELSE 0 END), 0), "
                 "COALESCE(MAX(updated_at), '') FROM agent_endpoints"
@@ -771,6 +824,7 @@ class StateBroadcaster:
             tuple(h_sig),
             tuple(r_sig),
             tuple(ch_sig),
+            tuple(ac_sig),
             tuple(tuple(r) for r in a_rows),
             tuple(ep_sig),
             ws_sig,

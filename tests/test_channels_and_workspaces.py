@@ -457,6 +457,38 @@ class DashboardChannelsAndWorkspacesTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(gen_view["counts"]["ephemeral"], 1)
 
+    def test_agent_multi_channel_membership(self) -> None:
+        conn = sqlite3.connect(self.repo_alpha / ".concord" / "concord.db")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS agent_channels (
+              agent_id TEXT NOT NULL,
+              channel_id TEXT NOT NULL,
+              joined_at TEXT NOT NULL,
+              PRIMARY KEY (agent_id, channel_id)
+            )
+            """
+        )
+        now_str = _iso(datetime.now(timezone.utc))
+        conn.execute(
+            "INSERT OR IGNORE INTO agent_channels (agent_id, channel_id, joined_at) VALUES ('antigravity:lead01', 'arch-exploration', ?)",
+            (now_str,),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO agent_channels (agent_id, channel_id, joined_at) VALUES ('antigravity:lead01', 'ope-diagnostic', ?)",
+            (now_str,),
+        )
+        conn.commit()
+        conn.close()
+
+        status, ope_view = self._get_json("/api/state?workspace=repo-alpha&channel=ope-diagnostic")
+        self.assertEqual(status, 200)
+        ope_ids = {a["agent_id"] for a in ope_view["agents"]}
+        self.assertIn("antigravity:lead01", ope_ids)
+        self.assertIn("codex:ope01", ope_ids)
+        lead = next(a for a in ope_view["agents"] if a["agent_id"] == "antigravity:lead01")
+        self.assertEqual(lead["channel_ids"], ["arch-exploration", "ope-diagnostic"])
+
 
 if __name__ == "__main__":
     unittest.main()
