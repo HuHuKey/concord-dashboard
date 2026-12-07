@@ -545,7 +545,7 @@ export function renderInteractionGraph(messages, agents) {
         ' stroke-width="' + (isCenter ? 1.5 : 1) + '" filter="url(#node-shadow)" />' +
         '<rect class="graph-node-icon-bg" x="14" y="15" width="34" height="34" rx="9" />' +
         (iconSlug
-          ? '<image href="/icons/lobe/' + iconSlug + '-color.svg" x="21" y="22" width="20" height="20" />'
+          ? '<image href="/icons/lobe/' + iconSlug + '-color.svg?v=4" x="21" y="22" width="20" height="20" />'
           : "") +
         '<circle class="graph-node-dot ' + (live ? "is-online" : "") + '" cx="46" cy="47" r="4.5" stroke-width="2" />' +
         '<text class="graph-node-title" x="58" y="29" font-family="var(--font-sans)" font-size="13" font-weight="600">' +

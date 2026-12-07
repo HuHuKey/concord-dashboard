@@ -186,7 +186,7 @@ export function agentIconHtml(agentId, extraClass = "") {
   const slug = agentIconSlug(agentId);
   if (!slug) return "";
   const cls = `agent-icon${extraClass ? ` ${extraClass}` : ""}`;
-  return `<img class="${cls}" src="/icons/lobe/${slug}-color.svg" alt="" aria-hidden="true" draggable="false" />`;
+  return `<img class="${cls}" src="/icons/lobe/${slug}-color.svg?v=4" alt="" aria-hidden="true" draggable="false" />`;
 }
 
 // 头像平台底色 class
@@ -217,6 +217,13 @@ export function agentAliasOf(agentId) {
 export function agentShortName(agentId) {
   if (!agentId) return "—";
   return agentAliasOf(agentId) || agentShortId(agentId);
+}
+
+// 别名 + (id)，无别名时展示 id
+export function agentDisplayName(agentId) {
+  if (!agentId) return "—";
+  const alias = agentAliasOf(agentId);
+  return alias ? `${alias} (${agentId})` : agentId;
 }
 
 // /home/hqj/... → ~/...
