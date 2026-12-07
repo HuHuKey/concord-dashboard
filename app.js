@@ -248,7 +248,10 @@ function render(opts = {}) {
     els.errorBanner.classList.add("hidden");
   }
 
-  const uiCtx = `${state.selectedWorkspace}|${state.selectedChannel}|${state.selectedAgent || ""}|${state.selectedPair ? state.selectedPair.join(",") : ""}|${state.filterText}`;
+  const pairKey = Array.isArray(state.selectedPair)
+    ? state.selectedPair.join(",")
+    : (state.selectedPair || "");
+  const uiCtx = `${state.selectedWorkspace}|${state.selectedChannel}|${state.selectedAgent || ""}|${pairKey}|${state.filterText}`;
   const agentsSig = sliceSig(d.agents, `${uiCtx}|${state.offlineExpanded}|${state.ephemeralExpanded}|${state.archivedExpanded}|${state.includeArchived}`);
   const alertsSig = `${(d.alerts?.overlaps || []).length}|${(d.alerts?.failed_messages || []).length}|${state.selectedChannel}`;
   const msgsSig = sliceSig(d.messages, `${uiCtx}|${state.threadOrder}|${state.graphWindow}|${state.graphHop}`);
