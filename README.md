@@ -1,29 +1,79 @@
-# Concord Dashboard
+<p align="center">
+  <a href="https://github.com/HuHuKey/concord-dashboard">
+    <img src="./assets/concord-dashboard-banner.png" alt="Concord Dashboard — real-time read-only observability for multi-agent Concord workspaces" width="100%">
+  </a>
+</p>
 
-A lightweight, zero-build, read-only web dashboard for [Concord](https://github.com/Get-Concord-AI/concord-mcp) multi-agent coordination workspaces. It reads `<repo>/.concord/concord.db` in SQLite read-only mode (`?mode=ro`) and visualizes live agents, collaboration topology, cross-agent messages, tool activity timelines, and task lifecycles.
+<h1 align="center">Concord Dashboard</h1>
+
+<p align="center"><strong>Real-time, zero-build observability for Antigravity, WorkBuddy, Qoder CN, ChatGPT / Codex, and DeepSeek Harness.</strong></p>
+
+<p align="center">
+  A lightweight, read-only web frontend and Python SSE server for <a href="https://github.com/HuHuKey/concord-mcp">Concord</a> coordination workspaces.
+  Inspect live agent presence, collaboration topology, cross-agent message threads, tool activity timelines, and task lifecycles
+  directly from <code>.concord/concord.db</code> — with zero npm dependencies and zero build steps.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white" alt="Python 3.10+">
+  <img src="https://img.shields.io/badge/Frontend-Zero--Build%20ES%20Modules-2563EB?logo=javascript&logoColor=white" alt="Zero-Build ES Modules">
+  <img src="https://img.shields.io/badge/Live%20Sync-inotify%20SSE-10B981" alt="inotify SSE">
+  <img src="https://img.shields.io/badge/SQLite-Read--Only%20(%3Fmode%3Dro)-0F172A?logo=sqlite&logoColor=white" alt="SQLite Read-Only">
+  <img src="https://img.shields.io/badge/Theme-Light%20%2F%20Dark%20%2F%20System-6366F1" alt="Light Dark System Theme">
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#supported-agents">Supported agents</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#api-contract">API contract</a> ·
+  <a href="#future-frontend-migration">Migration</a>
+</p>
+
+---
 
 ## Features
 
-- **Zero-Build Native Stack**: Python 3 standard-library HTTP/SSE backend (`server.py`) + vanilla HTML/CSS/ES Modules (`index.html`, `style.css`, `app.js`, `js/*.js`). No `npm` / bundler / runtime dependencies required.
-- **Event-Driven Live Updates**: Uses Linux `inotify` (with automatic stat-polling fallback) via `GET /api/stream` (Server-Sent Events) plus 15s fallback polling and keepalive heartbeats.
-- **Agents Sidebar & Alerts**:
-  - Groups online vs. offline agents with platform brand icons (`antigravity`, `codebuddy`, `codex`, `deepseek`, `qoder`), active branch, working files, and heartbeat liveness.
-  - Highlights concurrent file claim overlaps and offline assignees with clickable jump chips.
-- **Interactive Views**:
-  - **跨端交互图 & 消息线程 (`interactions`)**: Draggable/zoomable ego-centric SVG collaboration topology graph + Linear-style cross-agent chat thread with Markdown rendering, 3-minute time-gap separators, live-only entrance animations, smart scroll stickiness, and unread pill notifications.
-  - **实时活动流 (`timeline`)**: Switch between chronological date grouping and collapsible per-task lifecycle grouping (`今天` / `昨天` / date), with an inline Task Context drawer.
-  - **任务总览 (`tasks`)**: Filterable task table (`active`, `review_ready`, `completed`, `closed`, etc.) with slide-over Task Context drawer (`#task-drawer`).
-- **Themes & Shortcuts**: Light / Dark / System theme switcher (`concord.theme`), `/` to focus search, `Esc` to clear/blur search or close the drawer.
+| Area | Capabilities |
+| :--- | :--- |
+| **Live Event Stream** | Linux `inotify` watcher on `.concord/` (with automatic stat-polling fallback) pushing `ready`, `state`, and `liveness` SSE events over `GET /api/stream` plus 15s fallback polling |
+| **Agents Sidebar & Alerts** | Online / offline grouping stabilized against heartbeat jitter, brand icons, active Git branch & claimed files, plus concurrent overlap and offline-assignee alert chips |
+| **Topology Graph (`interactions`)** | Interactive ego-centric SVG workflow graph with smooth Bezier edges, pan/zoom/drag gestures, and agent-pair filtering |
+| **Message Thread (`interactions`)** | Linear-inspired cross-agent chat stream with XSS-safe Markdown rendering, 3-minute time separators, live-only entrance animations, smart scroll stickiness, and unread pills |
+| **Activity Timeline (`timeline`)** | Switch seamlessly between chronological date grouping and collapsible per-task lifecycle groups (`今天` / `昨天` / date) with inline task inspection |
+| **Task Overview & Drawer (`tasks`)** | Filterable task table (`active`, `review_ready`, `completed`, `closed`, etc.) paired with a global slide-over Task Context drawer (`#task-drawer`) |
+| **Themes & Shortcuts** | Persistent Light / Dark / System theme switcher (`concord.theme`), `/` to focus search, `Esc` to clear/blur search or close the drawer |
+
+---
+
+## Supported Agents
+
+<p align="center">
+  <img src="./assets/agent-ecosystem.png" alt="Supported agent harnesses: Antigravity, WorkBuddy, Qoder CN, ChatGPT / Codex, DeepSeek" width="100%">
+</p>
+
+Agent identities are matched automatically by `agent_id` prefix and rendered with desktop-aligned icons (with automatic dark-mode contrast inversion for monochrome marks):
+
+| Agent Harness | `agent_id` Prefix | Brand Asset |
+| :--- | :--- | :--- |
+| **Antigravity** | `antigravity:*` | [`icons/lobe/antigravity-color.svg`](./icons/lobe/antigravity-color.svg) |
+| **WorkBuddy (CodeBuddy)** | `codebuddy:*` | [`icons/lobe/codebuddy-color.svg`](./icons/lobe/codebuddy-color.svg) |
+| **Qoder CN** | `qoder:*` | [`icons/lobe/qoder-color.svg`](./icons/lobe/qoder-color.svg) |
+| **ChatGPT / Codex** | `codex:*` | [`icons/lobe/codex-color.svg`](./icons/lobe/codex-color.svg) |
+| **DeepSeek Harness (`dsh`)** | `deepseek:*` | [`icons/lobe/deepseek-color.svg`](./icons/lobe/deepseek-color.svg) |
+
+---
 
 ## Quick Start
 
-Requires **Python 3.10+** and an initialized Concord workspace containing `.concord/concord.db`:
+Requires **Python 3.10+** and a repository initialized with `.concord/concord.db`:
 
 ```bash
 python3 server.py --repo /path/to/your-repo --host 127.0.0.1 --port 8788
 ```
 
-Then open `http://127.0.0.1:8788` in your browser.
+Open `http://127.0.0.1:8788` in your browser.
 
 ### CLI Options
 
@@ -31,9 +81,10 @@ Then open `http://127.0.0.1:8788` in your browser.
 | :--- | :--- | :--- |
 | `--repo` | `/home/hqj/StockPrediction` | Target repository path containing `.concord/concord.db` |
 | `--host` | `127.0.0.1` | Bind host (`0.0.0.0` for LAN access) |
-| `--port` | `8788` | Bind port |
+| `--port` | `8788` | HTTP / SSE listening port |
 
-### Running with systemd (User Service)
+<details>
+<summary><strong>Run as a persistent <code>systemd --user</code> service</strong></summary>
 
 Create `~/.config/systemd/user/concord-dashboard.service`:
 
@@ -54,18 +105,31 @@ RestartSec=3s
 WantedBy=default.target
 ```
 
+Enable and start the service:
+
 ```bash
 systemctl --user daemon-reload
 systemctl --user enable --now concord-dashboard.service
 ```
 
-## Architecture & Directory Structure
+</details>
+
+---
+
+## Architecture
+
+<p align="center">
+  <img src="./assets/architecture-flow.png" alt="Concord Dashboard zero-build architecture and migration seam" width="100%">
+</p>
+
+<details>
+<summary><strong>Directory &amp; ES Module Breakdown (<code>server.py</code> + 11 frontend modules)</strong></summary>
 
 ```text
 concord-dashboard/
 ├── server.py           # Read-only SQLite state loader, inotify SSE broadcaster & HTTP server
 ├── index.html          # Shell layout, topbar KPI strip, tabs & task context drawer
-├── style.css           # Light/dark theme tokens, layout, timeline, graph & chat thread styles
+├── style.css           # Light/dark CSS variables, layout, timeline, graph & chat thread styles
 ├── app.js              # Entry coordinator: tab switching, KPI strip, shortcuts & lifecycle init
 ├── js/
 │   ├── actions.js      # Acyclic callback registry decoupling UI modules
@@ -79,23 +143,32 @@ concord-dashboard/
 │   ├── theme.js        # Light / Dark / System theme persistence
 │   ├── timeline.js     # Chronological & per-task collapsible activity timeline
 │   └── utils.js        # Formatting, escaping, Concord SVG logo & agent icon helpers
-└── icons/              # Brand SVG assets served at /icons/*
+├── icons/              # Concord brand kit & agent SVG assets served at /icons/*
+└── assets/             # README visual banners and architecture diagrams
 ```
 
-## Backend API Contract
+</details>
 
-The frontend communicates with `server.py` strictly through three HTTP endpoints:
+---
 
-- `GET /api/health` — Returns `{ "ok": true, "repo": "<path>" }`.
-- `GET /api/state` — Returns a full JSON snapshot (`agents`, `tasks`, `messages`, `events`, `alerts`, `repo`, `repo_name`, `generated_at`) loaded read-only from `.concord/concord.db`.
-- `GET /api/stream` — Server-Sent Events (`ready`, `state`, `liveness`) pushed when SQLite WAL/DB files change or agent liveness ticks.
+## API Contract
 
-Static files under `/`, `/style.css`, `/app.js`, and `/js/*` are served with `Cache-Control: no-store`, while `/icons/*` is served with `Cache-Control: public, max-age=86400` (path-traversal guarded).
+All frontend views talk to `server.py` exclusively through three read-only endpoints:
 
-## Future Frontend Migration Notes
+| Method & Path | Response Type | Purpose |
+| :--- | :--- | :--- |
+| `GET /api/health` | `application/json` | Health probe returning `{ "ok": true, "repo": "<path>" }` |
+| `GET /api/state` | `application/json` | Full snapshot (`agents`, `tasks`, `messages`, `events`, `alerts`, `repo`, `repo_name`, `generated_at`) queried via SQLite `?mode=ro` |
+| `GET /api/stream` | `text/event-stream` | Server-Sent Events (`ready`, `state`, `liveness`) triggered by SQLite/WAL `inotify` changes |
 
-Because all data access is isolated behind `GET /api/state` and `GET /api/stream`, the frontend can later migrate to **Vue 3** or **React** without rewriting `server.py`:
+Static entry assets (`/`, `/style.css`, `/app.js`, `/js/*`) are served with `Cache-Control: no-store`, while `/icons/*` is served with `Cache-Control: public, max-age=86400` and strict path-traversal guards.
 
-1. Keep `server.py` as the API/SSE backend (`--port 8788`) and scaffold a Vite app (e.g. `frontend/`) that proxies `/api` and `/icons` to `http://127.0.0.1:8788` during development.
-2. Reuse the existing module boundaries (`state.js` / `stream.js` -> store/composables, `markdown.js` & `utils.js` -> pure TypeScript helpers, `style.css` CSS variables -> theme tokens).
-3. Point `server.py`'s static handler to the built `frontend/dist/` output for single-port production serving.
+---
+
+## Future Frontend Migration
+
+Because `server.py` cleanly isolates SQLite access and SSE broadcasting behind `/api/state` and `/api/stream`, migrating to **Vue 3** (recommended for interactive dashboards) or **React** later requires zero backend rewrites:
+
+1. **Proxy Dev Server**: Initialize a Vite workspace (e.g., `frontend/`) and proxy `/api` and `/icons` to `http://127.0.0.1:8788`.
+2. **1:1 Module Migration**: Port `js/state.js` + `js/stream.js` into reactive stores/composables, reuse `js/markdown.js` & `js/utils.js` as TypeScript helpers, and keep `style.css` CSS variables as theme tokens.
+3. **Single-Port Serving**: Build into `frontend/dist/` and point `server.py`'s static handler to `dist/` without changing the `systemd` unit or port.
