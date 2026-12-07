@@ -3,13 +3,23 @@ import { actions } from "./actions.js";
 import { renderInteractionGraph } from "./graph.js";
 import { renderMarkdown, stripMarkdownPreview } from "./markdown.js";
 import { els, matchesFilter, state } from "./state.js";
-import { agentAvatarClass, agentIconHtml, esc, fmtDateTime, fmtTime } from "./utils.js";
+import {
+  agentAliasOf,
+  agentDisplayName,
+  agentIconHtml,
+  agentShortId,
+  esc,
+  fmtFull,
+  localDayKey,
+  pad2,
+} from "./utils.js";
 
 const INITIAL_VISIBLE = 25;
 const LOAD_STEP = 25;
 const TOP_LOAD_THRESHOLD_PX = 80;
-const BOTTOM_STICKY_THRESHOLD_PX = 72;
+const BOTTOM_STICKY_THRESHOLD_PX = 80;
 const JUMP_BTN_THRESHOLD_PX = 140;
+const GAP_MS = 3 * 60 * 1000;
 
 let activeThreadKey = null;
 let visibleCount = INITIAL_VISIBLE;
@@ -22,6 +32,28 @@ let lastKnownTotal = 0;
 let lastNewestId = null;
 let loadingMoreGuard = false;
 let lastOrderedCount = 0;
+let seenMsgIds = new Set();
+let seenInitialized = false;
+
+const prefersReducedMotion = () =>
+  typeof window !== "undefined" &&
+  Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+
+export function fmtChatCapsule(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const hhmm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const key = localDayKey(iso);
+  const now = new Date();
+  const today = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+  const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const yesterday = `${y.getFullYear()}-${pad2(y.getMonth() + 1)}-${pad2(y.getDate())}`;
+  if (key === today) return hhmm;
+  if (key === yesterday) return `昨天 ${hhmm}`;
+  if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1}月${d.getDate()}日 ${hhmm}`;
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${hhmm}`;
+}
 
 function chatStateGlyph(m) {
   switch (m.status) {
@@ -44,43 +76,47 @@ function renderChatMessage(m, selfId, msgById) {
   const expanded = state.expandedMsgs.has(m.message_id);
   const failed = ["failed", "declined", "error"].includes(m.status);
 
-  const time = fmtTime(m.created_at);
-  const via = m.delivered_via ? ` · via ${esc(m.delivered_via)}` : "";
   const stateGlyph = chatStateGlyph(m);
+  const sender = m.sender_agent_id || "";
+  const rcpt = m.recipient_agent_id || "";
+  const alias = agentAliasOf(sender);
+  const recipientDisplay = agentDisplayName(rcpt);
+  const hang = /^[\s]*[【「『（《〔［｛〈]/.test(raw);
 
   return `
     <article class="chat-msg ${isSelf ? "is-self" : ""}" data-msg-id="${esc(m.message_id)}">
-      <span class="chat-avatar ${agentAvatarClass(m.sender_agent_id)}">
-        ${agentIconHtml(m.sender_agent_id)}
-      </span>
-      <div class="chat-bubble">
-        <div class="chat-bubble-head">
-          <span class="chat-sender">${agentIconHtml(m.sender_agent_id)}${esc(m.sender_agent_id)}</span>
-          <span class="chat-recipient mono">→ ${esc(m.recipient_agent_id)}</span>
+      <div class="chat-main">
+        <div class="chat-name-row">
+          <span class="chat-avatar" title="${esc(agentDisplayName(sender))}">${agentIconHtml(sender)}</span>
+          <span class="chat-sender" title="${esc(sender)}">${esc(alias || agentShortId(sender))}</span>
+          ${alias ? `<span class="chat-sender-id">${esc(sender)}</span>` : ""}
+          <span class="chat-recipient" title="${esc(recipientDisplay)}">→ ${esc(agentAliasOf(rcpt) || agentShortId(rcpt))}</span>
           ${
             m.task_id
               ? `<button type="button" class="chat-task-link" data-jump-task="${esc(m.task_id)}" title="跳转任务">⎇ ${esc(m.task_id)}</button>`
               : ""
           }
         </div>
-        ${
-          parent
-            ? (() => {
-                const q = stripMarkdownPreview(parent.content || "");
-                return `<div class="chat-quote">${esc(q.slice(0, 140))}${q.length > 140 ? "…" : ""}</div>`;
-              })()
-            : ""
-        }
-        <div class="chat-content md-body ${isLong && !expanded ? "collapsed" : ""}">${renderMarkdown(raw)}</div>
-        ${
-          isLong
-            ? `<button type="button" class="expand-btn" data-expand="${esc(m.message_id)}">${
-                expanded ? "收起全文" : "展开全文"
-              }</button>`
-            : ""
-        }
-        <div class="chat-meta">
-          <span>${esc(time)}</span>${via}
+        <div class="chat-bubble">
+          ${
+            parent
+              ? (() => {
+                  const q = stripMarkdownPreview(parent.content || "");
+                  return `<div class="chat-quote">${esc(q.slice(0, 140))}${q.length > 140 ? "…" : ""}</div>`;
+                })()
+              : ""
+          }
+          <div class="chat-content md-body${isLong && !expanded ? " collapsed" : ""}${hang ? " hang-punct" : ""}">${renderMarkdown(raw)}</div>
+          ${
+            isLong
+              ? `<button type="button" class="expand-btn" data-expand="${esc(m.message_id)}">${
+                  expanded ? "收起全文" : "展开全文"
+                }</button>`
+              : ""
+          }
+        </div>
+        <div class="chat-meta" title="${esc(fmtFull(m.created_at))}">
+          ${m.delivered_via ? `<span>via ${esc(m.delivered_via)}</span><span>·</span>` : ""}
           <span class="chat-meta-state ${failed ? "is-failed" : ""}">${stateGlyph}</span>
         </div>
       </div>
@@ -193,7 +229,7 @@ function bindMessageEvents() {
   if (bottomBtn) {
     bottomBtn.addEventListener("click", () => {
       unreadBelowCount = 0;
-      wrap.scrollTo({ top: wrap.scrollHeight, behavior: "smooth" });
+      wrap.scrollTo({ top: wrap.scrollHeight, behavior: prefersReducedMotion() ? "auto" : "smooth" });
       updateScrollBottomButton();
     });
   }
@@ -261,6 +297,18 @@ export function renderMessages(messages, agents) {
     wasNearBottom = isNearBottom(wrap) || pendingScrollToBottom;
   }
 
+  let freshIds = new Set();
+  let smoothToBottom = false;
+  let bumpPill = false;
+
+  if (isNewContext || !seenInitialized) {
+    seenMsgIds = new Set(ordered.map((m) => m.message_id));
+    seenInitialized = true;
+  } else {
+    freshIds = new Set(ordered.filter((m) => !seenMsgIds.has(m.message_id)).map((m) => m.message_id));
+    freshIds.forEach((id) => seenMsgIds.add(id));
+  }
+
   if (isNewContext) {
     activeThreadKey = threadKey;
     visibleCount = INITIAL_VISIBLE;
@@ -276,26 +324,28 @@ export function renderMessages(messages, agents) {
     }
   } else {
     const deltaCount = Math.max(0, ordered.length - lastKnownTotal);
-    const hasNewIncoming = newestId !== lastNewestId || deltaCount > 0;
+    const hasNewIncoming = newestId !== lastNewestId || deltaCount > 0 || freshIds.size > 0;
     lastKnownTotal = ordered.length;
     lastNewestId = newestId;
 
     if (hasNewIncoming && pendingScrollMode === null) {
       if (state.threadOrder === "asc") {
         if (wasNearBottom) {
-          pendingScrollMode = "bottom";
-          pendingScrollToBottom = true;
+          pendingScrollMode = "preserve-top";
+          smoothToBottom = true;
         } else {
           // 用户正在上翻看历史：同步扩大窗口，避免底部新消息挤掉顶部已加载记录
           visibleCount += deltaCount;
           unreadBelowCount += Math.max(1, deltaCount);
           pendingScrollMode = "preserve-top";
+          bumpPill = true;
         }
       }
     }
   }
 
   if (!ordered.length) {
+    wrap.classList.toggle("is-duplex", Boolean(state.selectedAgent));
     els.threadSubtitle.textContent = state.selectedPair
       ? `正在查看 ${state.selectedPair.split("⇄").join(" ⇄ ")} 的 1v1 对话`
       : state.selectedAgent
@@ -338,10 +388,7 @@ export function renderMessages(messages, agents) {
       : `<div class="thread-load-bar is-end"><span>已显示全部 ${total} 条记录</span></div>`;
 
   const selfId = state.selectedAgent || null;
-  const dayKey = (m) => {
-    const d = new Date(m.created_at || 0);
-    return Number.isNaN(d.getTime()) ? "" : d.toISOString().slice(0, 10);
-  };
+  wrap.classList.toggle("is-duplex", Boolean(selfId));
 
   const blocks = [];
   if (state.threadOrder === "asc") {
@@ -349,13 +396,18 @@ export function renderMessages(messages, agents) {
     blocks.push('<div class="thread-spacer" aria-hidden="true"></div>');
   }
 
+  let prevTs = null;
   let prevDay = null;
   for (const m of slice) {
-    const dk = dayKey(m);
-    if (dk && dk !== prevDay) {
-      blocks.push(`<div class="chat-divider">${esc(fmtDateTime(m.created_at))}</div>`);
-      prevDay = dk;
+    const ts = new Date(m.created_at || 0).getTime();
+    const dk = localDayKey(m.created_at);
+    const validTs = !Number.isNaN(ts);
+    if (prevTs === null || dk !== prevDay || (validTs && Math.abs(ts - prevTs) > GAP_MS)) {
+      const cap = fmtChatCapsule(m.created_at);
+      if (cap) blocks.push(`<div class="chat-time-sep"><span>${esc(cap)}</span></div>`);
     }
+    if (validTs) prevTs = ts;
+    prevDay = dk;
     blocks.push(renderChatMessage(m, selfId, msgById));
   }
 
@@ -390,7 +442,53 @@ export function renderMessages(messages, agents) {
     }
   }
 
+  if (freshIds.size > 0) {
+    wrap.querySelectorAll("[data-msg-id]").forEach((node) => {
+      if (!freshIds.has(node.getAttribute("data-msg-id"))) return;
+      node.classList.add("is-entering");
+      let enterDone = false;
+      let timerDone = false;
+      const cleanup = () => {
+        if (enterDone && timerDone) node.classList.remove("is-entering");
+      };
+      node.addEventListener(
+        "animationend",
+        (e) => {
+          if (e.target === node && (e.animationName === "chat-msg-in" || e.animationName === "chat-msg-fade")) {
+            enterDone = true;
+            cleanup();
+          }
+        },
+        { once: true }
+      );
+      setTimeout(() => {
+        enterDone = true;
+        timerDone = true;
+        node.classList.remove("is-entering");
+      }, 1200);
+    });
+  }
+
+  if (smoothToBottom) {
+    unreadBelowCount = 0;
+    requestAnimationFrame(() => {
+      wrap.scrollTo({
+        top: wrap.scrollHeight,
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+      });
+    });
+  }
+
   updateScrollBottomButton();
+
+  if (bumpPill) {
+    const btn = document.getElementById("thread-scroll-bottom-btn");
+    if (btn && !btn.classList.contains("hidden")) {
+      btn.classList.remove("is-bump");
+      void btn.offsetWidth;
+      btn.classList.add("is-bump");
+    }
+  }
 }
 
 export function initThreadSort() {
