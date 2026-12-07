@@ -428,6 +428,7 @@ export function renderMessages(messages, agents) {
     renderedMsgIds.every((id, i) => sliceIds[i] === id) &&
     wrap.querySelector(".chat-msg");
 
+  let htmlChanged = false;
   if (canAppend) {
     const newMsgs = slice.slice(prevLen);
     const prevLast = slice[prevLen - 1];
@@ -449,6 +450,7 @@ export function renderMessages(messages, agents) {
     wrap.insertAdjacentHTML("beforeend", appendParts.join(""));
     renderedMsgIds = sliceIds;
     wrap.dataset.lastHtml = "";
+    htmlChanged = true;
   } else {
     const blocks = [];
     if (state.threadOrder === "asc") {
@@ -476,7 +478,7 @@ export function renderMessages(messages, agents) {
     }
 
     const nextMsgHtml = blocks.join("");
-    const htmlChanged = wrap.dataset.lastHtml !== nextMsgHtml;
+    htmlChanged = wrap.dataset.lastHtml !== nextMsgHtml;
     if (htmlChanged) {
       wrap.dataset.lastHtml = nextMsgHtml;
       wrap.innerHTML = nextMsgHtml;
