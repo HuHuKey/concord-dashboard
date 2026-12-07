@@ -315,11 +315,12 @@ def load_concord_state(
             branch = (item.get("branch") or "").strip()
             has_activity = task_counts_by_agent.get(aid, 0) > 0 or msg_counts_by_agent.get(aid, 0) > 0
 
+            is_bare_unnamed = not alias and not summary and not branch and not has_activity
             if has_ephemeral_col:
-                is_ephemeral = bool(item.get("is_ephemeral")) and not alias and not has_activity
+                is_ephemeral = (bool(item.get("is_ephemeral")) or is_bare_unnamed) and not alias and not has_activity
             else:
                 # Legacy v22 DB heuristic: unnamed bare session with no branch/summary/work.
-                is_ephemeral = not alias and not summary and not branch and not has_activity
+                is_ephemeral = is_bare_unnamed
 
             is_archived = bool(item.get("left_at")) or bool(item.get("archived_at")) or (
                 not connected and hb_age is not None and hb_age > ARCHIVE_AGE_SECONDS
