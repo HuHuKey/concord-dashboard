@@ -1,6 +1,6 @@
 // Event-driven SSE /api/stream connection, 15s fallback polling, and sync spinner feedback.
 import { actions } from "./actions.js";
-import { els, state } from "./state.js";
+import { els, state, syncUrlParams, writeText } from "./state.js";
 
 let syncDepth = 0;
 let syncHideTimer = null;
@@ -8,6 +8,32 @@ let syncDelayTimer = null;
 let fetchInFlight = false;
 let fetchQueued = false;
 let fetchManualQueued = false;
+let reactiveTimer = null;
+let pendingHiddenRefresh = false;
+
+export function scheduleReactiveFetch() {
+  if (!state.live) return;
+  if (document.hidden) {
+    pendingHiddenRefresh = true;
+    return;
+  }
+  if (reactiveTimer) return;
+  reactiveTimer = setTimeout(() => {
+    reactiveTimer = null;
+    if (!state.live) return;
+    if (document.hidden) {
+      pendingHiddenRefresh = true;
+      return;
+    }
+    fetchState({ reactive: true });
+  }, 850);
+}
+
+export function flushHiddenRefresh() {
+  if (!pendingHiddenRefresh || !state.live || document.hidden) return;
+  pendingHiddenRefresh = false;
+  fetchState({ reactive: true });
+}
 
 function beginSyncFeedback(immediate) {
   syncDepth += 1;
@@ -40,6 +66,27 @@ function endSyncFeedback(startedAt, minMs) {
   }, remain);
 }
 
+export async function fetchWorkspaces() {
+  try {
+    const res = await fetch("/api/workspaces", { cache: "no-store" });
+    if (!res.ok) return;
+    const payload = await res.json();
+    const list = Array.isArray(payload.workspaces) ? payload.workspaces : [];
+    state.workspaces = list;
+    const validIds = new Set(list.map((w) => w.id));
+    if (!state.selectedWorkspace || !validIds.has(state.selectedWorkspace)) {
+      state.selectedWorkspace = payload.default_workspace || list[0]?.id || "";
+    }
+    if (state.selectedWorkspace) {
+      writeText("concord.workspace", state.selectedWorkspace);
+      syncUrlParams(state.selectedWorkspace, state.selectedChannel);
+    }
+    actions.renderWorkspaces?.();
+  } catch (_) {
+    /* 降级沿用 /api/state 默认工作区 */
+  }
+}
+
 export async function fetchState(opts = {}) {
   const manual = Boolean(opts.manual);
   if (fetchInFlight) {
@@ -52,10 +99,18 @@ export async function fetchState(opts = {}) {
   const startedAt = Date.now();
   beginSyncFeedback(manual || initial);
   try {
-    const res = await fetch("/api/state", { cache: "no-store" });
+    const params = new URLSearchParams();
+    if (state.selectedWorkspace) params.set("workspace", state.selectedWorkspace);
+    if (state.selectedChannel) params.set("channel", state.selectedChannel);
+    if (state.includeArchived) params.set("include_archived", "1");
+    const qs = params.toString();
+    const res = await fetch(`/api/state${qs ? `?${qs}` : ""}`, { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     state.data = await res.json();
-    actions.render();
+    if (state.data?.workspace_id && !state.selectedWorkspace) {
+      state.selectedWorkspace = state.data.workspace_id;
+    }
+    actions.render({ fromStream: true });
   } catch (err) {
     els.errorBanner.textContent = `读取 Concord 状态失败: ${err.message}`;
     els.errorBanner.classList.remove("hidden");
@@ -104,11 +159,21 @@ function stopFallbackPolling() {
 function startFallbackPolling() {
   stopFallbackPolling();
   if (state.live) {
-    state.timer = setInterval(() => fetchState({ reactive: true }), 15000);
+    state.timer = setInterval(() => {
+      if (document.hidden) {
+        pendingHiddenRefresh = true;
+        return;
+      }
+      fetchState({ reactive: true });
+    }, 15000);
   }
 }
 
 export function disconnectStream() {
+  if (reactiveTimer) {
+    clearTimeout(reactiveTimer);
+    reactiveTimer = null;
+  }
   if (state.eventSource) {
     state.eventSource.close();
     state.eventSource = null;
@@ -133,7 +198,10 @@ function connectStream() {
   state.streamMode = "connecting";
   updateLiveIndicator();
 
-  const es = new EventSource("/api/stream");
+  const streamQs = state.selectedWorkspace
+    ? `?workspace=${encodeURIComponent(state.selectedWorkspace)}`
+    : "";
+  const es = new EventSource(`/api/stream${streamQs}`);
   state.eventSource = es;
 
   const markLive = () => {
@@ -149,10 +217,10 @@ function connectStream() {
   es.onopen = markLive;
   es.addEventListener("ready", markLive);
   es.addEventListener("state_changed", () => {
-    if (state.live) fetchState({ reactive: true });
+    if (state.live) scheduleReactiveFetch();
   });
   es.addEventListener("heartbeat", () => {
-    if (state.live && !document.hidden) fetchState({ reactive: true });
+    if (state.live) scheduleReactiveFetch();
   });
   es.onerror = () => {
     if (state.eventSource !== es || !state.live) return;
@@ -170,4 +238,8 @@ export function setupPolling() {
     state.streamMode = "paused";
     updateLiveIndicator();
   }
+}
+
+export function reconnectStream() {
+  setupPolling();
 }

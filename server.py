@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 from datetime import datetime, timezone
+import hashlib
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -18,7 +19,7 @@ import struct
 import threading
 import time
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 
 STATIC_DIR = Path(__file__).resolve().parent
@@ -36,7 +37,7 @@ JS_CONTENT_TYPES = {
     ".mjs": "application/javascript; charset=utf-8",
 }
 
-_WATCHED_FILES = {"concord.db", "concord.db-wal", "WORK_STATE.json"}
+_WATCHED_FILES = {"concord.db", "concord.db-wal", "WORK_STATE.json", "channels.json"}
 _INOTIFY_EVENT_HDR = struct.Struct("iIII")
 _IN_MODIFY = 0x00000002
 _IN_CLOSE_WRITE = 0x00000008
@@ -93,17 +94,114 @@ def _compute_overlaps(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return overlaps
 
 
-def load_concord_state(repo_path: Path) -> dict[str, Any]:
-    """Read Concord SQLite database in strict read-only mode."""
+ARCHIVE_AGE_SECONDS = 24 * 3600
+EPHEMERAL_PRUNE_SECONDS = 2 * 3600
+DEFAULT_CHANNEL_ID = "general"
+
+
+def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table,),
+    ).fetchone()
+    return row is not None
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def _load_channels_config(concord_dir: Path) -> tuple[str, list[dict[str, Any]]]:
+    """Read per-workspace `.concord/channels.json` if present."""
+    cfg_path = concord_dir / "channels.json"
+    if not cfg_path.is_file():
+        return DEFAULT_CHANNEL_ID, []
+    try:
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return DEFAULT_CHANNEL_ID, []
+    if not isinstance(raw, dict):
+        return DEFAULT_CHANNEL_ID, []
+    default_ch = str(raw.get("default_channel") or DEFAULT_CHANNEL_ID).strip() or DEFAULT_CHANNEL_ID
+    defs: list[dict[str, Any]] = []
+    for entry in raw.get("channels") or []:
+        if not isinstance(entry, dict):
+            continue
+        cid = str(entry.get("channel_id") or "").strip()
+        if not cid:
+            continue
+        match = entry.get("match") if isinstance(entry.get("match"), dict) else {}
+        defs.append(
+            {
+                "channel_id": cid,
+                "name": str(entry.get("name") or cid).strip() or cid,
+                "description": entry.get("description"),
+                "branch_hint": entry.get("branch_hint"),
+                "status": "archived" if entry.get("status") == "archived" else "active",
+                "match": match,
+            }
+        )
+    return default_ch, defs
+
+
+def _match_channel(
+    channel_defs: list[dict[str, Any]],
+    *,
+    agent_id: str | None = None,
+    alias: str | None = None,
+    branch: str | None = None,
+    task_id: str | None = None,
+) -> str | None:
+    aid = (agent_id or "").strip()
+    al = (alias or "").strip()
+    br = (branch or "").strip()
+    tid = (task_id or "").strip()
+    for ch in channel_defs:
+        if ch.get("status") == "archived":
+            continue
+        m = ch.get("match") or {}
+        if not m:
+            continue
+        if aid and aid in (m.get("agent_ids") or []):
+            return ch["channel_id"]
+        if al and al in (m.get("aliases") or []):
+            return ch["channel_id"]
+        if al and any(al.startswith(p) for p in (m.get("alias_prefixes") or []) if p):
+            return ch["channel_id"]
+        if br and any(br.startswith(p) for p in (m.get("branch_prefixes") or []) if p):
+            return ch["channel_id"]
+        if tid and any(tid.startswith(p) for p in (m.get("task_prefixes") or []) if p):
+            return ch["channel_id"]
+    return None
+
+
+def load_concord_state(
+    repo_path: Path,
+    *,
+    channel: str | None = None,
+    include_archived: bool = False,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
+    """Read Concord SQLite database in strict read-only mode with channel & lifecycle views."""
     concord_dir = repo_path / ".concord"
     db_path = concord_dir / "concord.db"
     now = datetime.now(timezone.utc)
+    default_channel_id, channel_defs = _load_channels_config(concord_dir)
 
     if not db_path.exists():
         return {
             "error": f"Concord database not found at {db_path}",
+            "workspace_id": workspace_id or repo_path.name,
             "repo": str(repo_path),
+            "repo_name": repo_path.name,
             "generated_at": now.isoformat(),
+            "channels": [],
+            "agents": [],
+            "tasks": [],
+            "messages": [],
+            "events": [],
+            "counts": {"online": 0, "offline": 0, "archived": 0, "ephemeral": 0},
+            "alerts": {"overlaps": [], "failed_messages": []},
         }
 
     uri = f"file:{db_path}?mode=ro"
@@ -111,6 +209,9 @@ def load_concord_state(repo_path: Path) -> dict[str, Any]:
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA query_only = ON")
+        agent_cols = _table_columns(conn, "agents")
+        has_channels_table = _table_exists(conn, "channels")
+        has_ephemeral_col = "is_ephemeral" in agent_cols
 
         endpoints_by_agent: dict[str, list[dict[str, Any]]] = {}
         for row in conn.execute("SELECT * FROM agent_endpoints ORDER BY updated_at DESC"):
@@ -122,34 +223,6 @@ def load_concord_state(repo_path: Path) -> dict[str, Any]:
                 else False
             )
             endpoints_by_agent.setdefault(item["agent_id"], []).append(item)
-
-        agents: list[dict[str, Any]] = []
-        for row in conn.execute("SELECT * FROM agents ORDER BY first_seen ASC, agent_id ASC"):
-            item = dict(row)
-            eps = endpoints_by_agent.get(item["agent_id"], [])
-            connected = any(ep["status"] == "connected" and not ep["expired"] for ep in eps)
-            hb_age = _age_seconds(item.get("heartbeat_at") or item.get("last_seen"), now)
-            item["endpoints"] = eps
-            item["reachable"] = connected
-            item["heartbeat_age_seconds"] = hb_age
-            item["liveness"] = "live" if (connected or (hb_age is not None and hb_age <= 180)) else "idle"
-            agents.append(item)
-
-        # Keep online agent ordering independent of asynchronous watch heartbeats.
-        online_agents = [a for a in agents if a["liveness"] == "live"]
-        offline_agents = [a for a in agents if a["liveness"] != "live"]
-        online_agents.sort(
-            key=lambda a: (
-                0 if (a.get("alias") or "").strip() else 1,
-                a.get("first_seen") or "",
-                a.get("agent_id") or "",
-            )
-        )
-        offline_agents.sort(
-            key=lambda a: (a.get("last_seen") or "", a.get("agent_id") or ""),
-            reverse=True,
-        )
-        agents = online_agents + offline_agents
 
         handoffs_by_task: dict[str, list[dict[str, Any]]] = {}
         for row in conn.execute("SELECT * FROM handoffs ORDER BY id DESC"):
@@ -185,28 +258,265 @@ def load_concord_state(repo_path: Path) -> dict[str, Any]:
             o = dict(row)
             ownership_by_task.setdefault(o["task_id"], []).append(o)
 
-        tasks: list[dict[str, Any]] = []
+        all_tasks: list[dict[str, Any]] = []
+        task_counts_by_agent: dict[str, int] = {}
+        task_channel_map: dict[str, str] = {}
+        agent_task_channel_map: dict[str, str] = {}
         for row in conn.execute("SELECT * FROM tasks ORDER BY updated_at DESC"):
             t = dict(row)
             for field in ("expected_files", "modules", "domains", "risk_tags"):
                 t[field] = _parse_json_field(t.get(field), [])
+            raw_ch = (t.get("channel_id") or "").strip()
+            matched_ch = (
+                _match_channel(
+                    channel_defs,
+                    task_id=t.get("task_id"),
+                    branch=t.get("branch"),
+                    agent_id=t.get("agent_id") or t.get("assigned_agent_id"),
+                )
+                if raw_ch in ("", default_channel_id)
+                else None
+            )
+            t["channel_id"] = raw_ch if raw_ch and raw_ch != default_channel_id else (matched_ch or raw_ch or default_channel_id)
             tid = t["task_id"]
+            task_channel_map[tid] = t["channel_id"]
             t["handoffs"] = handoffs_by_task.get(tid, [])
             t["reviews"] = reviews_by_task.get(tid, [])
             t["updates"] = updates_by_task.get(tid, [])
             t["ownership_events"] = ownership_by_task.get(tid, [])
-            tasks.append(t)
+            all_tasks.append(t)
+            for owner_id in (t.get("agent_id"), t.get("assigned_agent_id")):
+                if owner_id:
+                    task_counts_by_agent[owner_id] = task_counts_by_agent.get(owner_id, 0) + 1
+                    if t["channel_id"] != default_channel_id and owner_id not in agent_task_channel_map:
+                        agent_task_channel_map[owner_id] = t["channel_id"]
 
-        messages = [
-            dict(row)
-            for row in conn.execute("SELECT * FROM agent_messages ORDER BY created_at DESC LIMIT 200")
+        raw_messages = [
+            dict(row) for row in conn.execute("SELECT * FROM agent_messages ORDER BY created_at DESC LIMIT 300")
         ]
-        events = [
-            dict(row)
-            for row in conn.execute("SELECT * FROM events ORDER BY id DESC LIMIT 200")
-        ]
+        msg_counts_by_agent: dict[str, int] = {}
+        for m in raw_messages:
+            for aid in (m.get("sender_agent_id"), m.get("recipient_agent_id")):
+                if aid:
+                    msg_counts_by_agent[aid] = msg_counts_by_agent.get(aid, 0) + 1
+
+        raw_events = [dict(row) for row in conn.execute("SELECT * FROM events ORDER BY id DESC LIMIT 300")]
+
+        all_agents: list[dict[str, Any]] = []
+        agent_channel_map: dict[str, str] = {}
+        for row in conn.execute("SELECT * FROM agents ORDER BY first_seen ASC, agent_id ASC"):
+            item = dict(row)
+            aid = item["agent_id"]
+            eps = endpoints_by_agent.get(aid, [])
+            connected = any(ep["status"] == "connected" and not ep["expired"] for ep in eps)
+            hb_age = _age_seconds(item.get("heartbeat_at") or item.get("last_seen"), now)
+            alias = (item.get("alias") or "").strip()
+            summary = (item.get("summary") or "").strip()
+            branch = (item.get("branch") or "").strip()
+            has_activity = task_counts_by_agent.get(aid, 0) > 0 or msg_counts_by_agent.get(aid, 0) > 0
+
+            if has_ephemeral_col:
+                is_ephemeral = bool(item.get("is_ephemeral")) and not alias and not has_activity
+            else:
+                # Legacy v22 DB heuristic: unnamed bare session with no branch/summary/work.
+                is_ephemeral = not alias and not summary and not branch and not has_activity
+
+            is_archived = bool(item.get("left_at")) or bool(item.get("archived_at")) or (
+                not connected and hb_age is not None and hb_age > ARCHIVE_AGE_SECONDS
+            )
+
+            raw_ch = (item.get("channel_id") or "").strip()
+            if raw_ch and raw_ch != default_channel_id:
+                resolved_ch = raw_ch
+            elif is_ephemeral:
+                resolved_ch = default_channel_id
+            else:
+                resolved_ch = (
+                    _match_channel(channel_defs, agent_id=aid, alias=alias, branch=branch)
+                    or agent_task_channel_map.get(aid)
+                    or raw_ch
+                    or default_channel_id
+                )
+            agent_channel_map[aid] = resolved_ch
+
+            # Empty unnamed ephemeral sessions unseen > 2h are hidden as pruned ghosts.
+            if is_ephemeral and not connected and not has_activity and hb_age is not None and hb_age > EPHEMERAL_PRUNE_SECONDS:
+                continue
+
+            item["channel_id"] = resolved_ch
+            item["parent_agent_id"] = item.get("parent_agent_id")
+            item["is_ephemeral"] = is_ephemeral
+            item["archived_at"] = item.get("archived_at")
+            item["left_at"] = item.get("left_at")
+            item["endpoints"] = eps
+            item["reachable"] = connected
+            item["heartbeat_age_seconds"] = hb_age
+            if is_archived:
+                item["liveness"] = "archived"
+            elif connected or (hb_age is not None and hb_age <= 180):
+                item["liveness"] = "live"
+            else:
+                item["liveness"] = "idle"
+            all_agents.append(item)
+
+        for t in all_tasks:
+            if t["channel_id"] == default_channel_id:
+                owner_id = t.get("agent_id") or t.get("assigned_agent_id") or ""
+                if owner_id and agent_channel_map.get(owner_id, default_channel_id) != default_channel_id:
+                    t["channel_id"] = agent_channel_map[owner_id]
+                    task_channel_map[t["task_id"]] = t["channel_id"]
+
+        all_messages: list[dict[str, Any]] = []
+        for m in raw_messages:
+            raw_ch = (m.get("channel_id") or "").strip()
+            if raw_ch and raw_ch != default_channel_id:
+                msg_ch = raw_ch
+            else:
+                msg_ch = task_channel_map.get(m.get("task_id") or "")
+                if not msg_ch or msg_ch == default_channel_id:
+                    s_ch = agent_channel_map.get(m.get("sender_agent_id") or "", default_channel_id)
+                    r_ch = agent_channel_map.get(m.get("recipient_agent_id") or "", default_channel_id)
+                    msg_ch = s_ch if s_ch != default_channel_id else r_ch
+            m["channel_id"] = msg_ch or default_channel_id
+            all_messages.append(m)
+
+        all_events: list[dict[str, Any]] = []
+        for ev in raw_events:
+            raw_ch = (ev.get("channel_id") or "").strip()
+            if raw_ch and raw_ch != default_channel_id:
+                ev["channel_id"] = raw_ch
+            else:
+                ev["channel_id"] = task_channel_map.get(ev.get("task_id") or "", default_channel_id)
+            all_events.append(ev)
+
+        channels_map: dict[str, dict[str, Any]] = {}
+        config_order: dict[str, int] = {}
+        for idx, ch in enumerate(channel_defs):
+            cid = ch["channel_id"]
+            config_order[cid] = idx
+            channels_map[cid] = {
+                "channel_id": cid,
+                "name": ch.get("name") or cid,
+                "description": ch.get("description"),
+                "branch_hint": ch.get("branch_hint"),
+                "status": ch.get("status") or "active",
+                "created_at": "",
+                "archived_at": None,
+                "live_count": 0,
+                "offline_count": 0,
+                "archived_count": 0,
+                "ephemeral_count": 0,
+                "task_count": 0,
+                "message_count": 0,
+            }
+        if default_channel_id not in channels_map:
+            channels_map[default_channel_id] = {
+                "channel_id": default_channel_id,
+                "name": default_channel_id,
+                "description": "默认工作区协作频道",
+                "branch_hint": None,
+                "status": "active",
+                "created_at": "",
+                "archived_at": None,
+                "live_count": 0,
+                "offline_count": 0,
+                "archived_count": 0,
+                "ephemeral_count": 0,
+                "task_count": 0,
+                "message_count": 0,
+            }
+        if has_channels_table:
+            for row in conn.execute("SELECT * FROM channels ORDER BY created_at ASC, channel_id ASC"):
+                c = dict(row)
+                cid = c["channel_id"]
+                existing = channels_map.get(cid)
+                channels_map[cid] = {
+                    "channel_id": cid,
+                    "name": (existing.get("name") if existing else None) or c.get("name") or cid,
+                    "description": (existing.get("description") if existing else None) or c.get("description"),
+                    "branch_hint": (existing.get("branch_hint") if existing else None) or c.get("branch_hint"),
+                    "status": c.get("status") or (existing.get("status") if existing else "active"),
+                    "created_at": c.get("created_at") or "",
+                    "archived_at": c.get("archived_at"),
+                    "live_count": 0,
+                    "offline_count": 0,
+                    "archived_count": 0,
+                    "ephemeral_count": 0,
+                    "task_count": 0,
+                    "message_count": 0,
+                }
     finally:
         conn.close()
+
+    def ensure_channel_entry(cid: str) -> dict[str, Any]:
+        if cid not in channels_map:
+            channels_map[cid] = {
+                "channel_id": cid,
+                "name": cid,
+                "description": None,
+                "branch_hint": None,
+                "status": "active",
+                "created_at": "",
+                "archived_at": None,
+                "live_count": 0,
+                "offline_count": 0,
+                "archived_count": 0,
+                "ephemeral_count": 0,
+                "task_count": 0,
+                "message_count": 0,
+            }
+        return channels_map[cid]
+
+    for a in all_agents:
+        ch = ensure_channel_entry(a["channel_id"])
+        if a["liveness"] == "archived":
+            ch["archived_count"] += 1
+        elif a["is_ephemeral"]:
+            ch["ephemeral_count"] += 1
+        elif a["liveness"] == "live":
+            ch["live_count"] += 1
+        else:
+            ch["offline_count"] += 1
+
+    for t in all_tasks:
+        ensure_channel_entry(t["channel_id"])["task_count"] += 1
+    for m in all_messages:
+        ensure_channel_entry(m["channel_id"])["message_count"] += 1
+
+    active_channel = channel if (channel and channel != "all") else None
+    scoped_agents = [a for a in all_agents if active_channel is None or a["channel_id"] == active_channel]
+    tasks = [t for t in all_tasks if active_channel is None or t["channel_id"] == active_channel]
+    messages = [m for m in all_messages if active_channel is None or m["channel_id"] == active_channel][:200]
+    events = [e for e in all_events if active_channel is None or e["channel_id"] == active_channel][:200]
+
+    online_agents = [a for a in scoped_agents if a["liveness"] == "live" and not a["is_ephemeral"]]
+    offline_agents = [a for a in scoped_agents if a["liveness"] == "idle" and not a["is_ephemeral"]]
+    ephemeral_agents = [a for a in scoped_agents if a["liveness"] != "archived" and a["is_ephemeral"]]
+    archived_agents = [a for a in scoped_agents if a["liveness"] == "archived"]
+
+    online_agents.sort(
+        key=lambda a: (
+            0 if (a.get("alias") or "").strip() else 1,
+            a.get("first_seen") or "",
+            a.get("agent_id") or "",
+        )
+    )
+    offline_agents.sort(
+        key=lambda a: (a.get("last_seen") or "", a.get("agent_id") or ""),
+        reverse=True,
+    )
+    ephemeral_agents.sort(
+        key=lambda a: (a.get("last_seen") or "", a.get("agent_id") or ""),
+        reverse=True,
+    )
+    archived_agents.sort(
+        key=lambda a: (a.get("archived_at") or a.get("left_at") or a.get("last_seen") or "", a.get("agent_id") or ""),
+        reverse=True,
+    )
+
+    agents = online_agents + offline_agents + ephemeral_agents
+    if include_archived:
+        agents = agents + archived_agents
 
     overlaps = _compute_overlaps(tasks)
     failed_messages = [m for m in messages if m.get("status") == "failed"]
@@ -219,15 +529,35 @@ def load_concord_state(repo_path: Path) -> dict[str, Any]:
         except (OSError, json.JSONDecodeError):
             work_state_meta = {}
 
+    channels_list = sorted(
+        channels_map.values(),
+        key=lambda c: (
+            0 if c["status"] == "active" else 1,
+            config_order.get(c["channel_id"], 9999),
+            0 if c["channel_id"] == default_channel_id else 1,
+            c["created_at"],
+            c["channel_id"],
+        ),
+    )
+
     return {
+        "workspace_id": workspace_id or repo_path.name,
         "repo": str(repo_path),
         "repo_name": repo_path.name,
+        "channel": active_channel or "all",
         "generated_at": now.isoformat(),
         "work_state_generated_at": work_state_meta.get("generated_at"),
+        "channels": channels_list,
         "agents": agents,
         "tasks": tasks,
         "messages": messages,
         "events": events,
+        "counts": {
+            "online": len(online_agents),
+            "offline": len(offline_agents),
+            "ephemeral": len(ephemeral_agents),
+            "archived": len(archived_agents),
+        },
         "alerts": {
             "overlaps": overlaps,
             "failed_messages": failed_messages,
@@ -301,6 +631,7 @@ class StateBroadcaster:
         self.concord_dir = repo_path / ".concord"
         self.db_path = self.concord_dir / "concord.db"
         self.work_state_path = self.concord_dir / "WORK_STATE.json"
+        self.channels_config_path = self.concord_dir / "channels.json"
         self._lock = threading.Lock()
         self._clients: set[queue.Queue[tuple[str, dict[str, Any]]]] = set()
         self._stop = threading.Event()
@@ -362,12 +693,14 @@ class StateBroadcaster:
             return None
 
     def _sample_signatures(self) -> tuple[Any, Any] | None:
-        ws_sig: tuple[int, int] | None = None
-        try:
-            st = self.work_state_path.stat()
-            ws_sig = (st.st_mtime_ns, st.st_size)
-        except OSError:
-            ws_sig = None
+        ws_sig_parts: list[tuple[int, int] | None] = []
+        for p in (self.work_state_path, self.channels_config_path):
+            try:
+                st = p.stat()
+                ws_sig_parts.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                ws_sig_parts.append(None)
+        ws_sig: tuple[Any, ...] = tuple(ws_sig_parts)
 
         conn = self._ensure_conn()
         if conn is None:
@@ -393,10 +726,30 @@ class StateBroadcaster:
             e_sig = conn.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM events").fetchone()
             h_sig = conn.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM handoffs").fetchone()
             r_sig = conn.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM reviews").fetchone()
-            a_rows = conn.execute(
-                "SELECT agent_id, COALESCE(alias,''), COALESCE(status,''), COALESCE(summary,''), COALESCE(branch,'') "
-                "FROM agents ORDER BY agent_id"
-            ).fetchall()
+            agent_cols = _table_columns(conn, "agents")
+            extra_agent_cols = [
+                f"COALESCE({c}, '')" if c != "is_ephemeral" else "COALESCE(is_ephemeral, 0)"
+                for c in ("channel_id", "is_ephemeral", "archived_at", "left_at")
+                if c in agent_cols
+            ]
+            agent_select = ", ".join(
+                [
+                    "agent_id",
+                    "COALESCE(alias,'')",
+                    "COALESCE(status,'')",
+                    "COALESCE(summary,'')",
+                    "COALESCE(branch,'')",
+                    *extra_agent_cols,
+                ]
+            )
+            a_rows = conn.execute(f"SELECT {agent_select} FROM agents ORDER BY agent_id").fetchall()
+            ch_sig = (
+                conn.execute(
+                    "SELECT COUNT(*), COALESCE(MAX(archived_at), '') FROM channels"
+                ).fetchone()
+                if _table_exists(conn, "channels")
+                else ()
+            )
             ep_sig = conn.execute(
                 "SELECT COUNT(*), COALESCE(SUM(CASE WHEN status='connected' THEN 1 ELSE 0 END), 0), "
                 "COALESCE(MAX(updated_at), '') FROM agent_endpoints"
@@ -416,6 +769,7 @@ class StateBroadcaster:
             tuple(e_sig),
             tuple(h_sig),
             tuple(r_sig),
+            tuple(ch_sig),
             tuple(tuple(r) for r in a_rows),
             tuple(ep_sig),
             ws_sig,
@@ -530,7 +884,7 @@ class StateBroadcaster:
         last_tick = time.monotonic()
         while not self._stop.is_set():
             snap = []
-            for p in (self.db_path, self.concord_dir / "concord.db-wal", self.work_state_path):
+            for p in (self.db_path, self.concord_dir / "concord.db-wal", self.work_state_path, self.channels_config_path):
                 try:
                     st = p.stat()
                     snap.append((st.st_mtime_ns, st.st_size))
@@ -547,13 +901,131 @@ class StateBroadcaster:
             self._stop.wait(0.5)
 
 
+class WorkspaceRegistry:
+    """Manages one or more Concord workspace repositories and their SSE broadcasters."""
+
+    def __init__(self, repo_paths: list[Path]) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[str, Path] = {}
+        self._order: list[str] = []
+        self._broadcasters: dict[str, StateBroadcaster] = {}
+        used_names: dict[str, int] = {}
+        for raw in repo_paths:
+            resolved = raw.expanduser().resolve()
+            if resolved in self._entries.values():
+                continue
+            base = resolved.name or "workspace"
+            if base not in used_names:
+                used_names[base] = 1
+                ws_id = base
+            else:
+                used_names[base] += 1
+                suffix = hashlib.sha1(str(resolved).encode("utf-8")).hexdigest()[:6]
+                ws_id = f"{base}-{suffix}"
+            self._entries[ws_id] = resolved
+            self._order.append(ws_id)
+        if not self._order:
+            fallback = Path("/home/hqj/StockPrediction").resolve()
+            self._entries[fallback.name] = fallback
+            self._order.append(fallback.name)
+        self.default_id = self._order[0]
+
+    def resolve(self, workspace_id: str | None) -> tuple[str, Path]:
+        if workspace_id and workspace_id in self._entries:
+            return workspace_id, self._entries[workspace_id]
+        return self.default_id, self._entries[self.default_id]
+
+    def broadcaster_for(self, workspace_id: str | None) -> StateBroadcaster:
+        ws_id, path = self.resolve(workspace_id)
+        with self._lock:
+            hub = self._broadcasters.get(ws_id)
+            if hub is None:
+                hub = StateBroadcaster(path)
+                self._broadcasters[ws_id] = hub
+            return hub
+
+    def list_workspaces(self) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = []
+        for ws_id in self._order:
+            path = self._entries[ws_id]
+            db_path = path / ".concord" / "concord.db"
+            has_db = db_path.exists()
+            live_count = 0
+            channel_count = 0
+            if has_db:
+                snap = load_concord_state(path, workspace_id=ws_id)
+                live_count = int(snap.get("counts", {}).get("online", 0))
+                channel_count = len([c for c in snap.get("channels", []) if c.get("status") == "active"])
+            result.append(
+                {
+                    "id": ws_id,
+                    "name": path.name,
+                    "path": str(path),
+                    "has_db": has_db,
+                    "live_count": live_count,
+                    "channel_count": channel_count,
+                }
+            )
+        return result
+
+    def stop_all(self) -> None:
+        with self._lock:
+            hubs = list(self._broadcasters.values())
+            self._broadcasters.clear()
+        for hub in hubs:
+            hub.stop()
+
+
+def discover_workspaces(explicit_repos: list[Path], *, auto_discover: bool = True) -> list[Path]:
+    """Combine explicit --repo paths with discovered Concord repositories."""
+    repos: list[Path] = []
+    seen: set[Path] = set()
+
+    def add(p: Path) -> None:
+        resolved = p.expanduser().resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            repos.append(resolved)
+
+    for p in explicit_repos:
+        add(p)
+
+    if auto_discover:
+        home = Path.home()
+        try:
+            candidates = sorted(
+                (
+                    child
+                    for child in home.iterdir()
+                    if child.is_dir() and not child.name.startswith(".") and (child / ".concord" / "concord.db").is_file()
+                ),
+                key=lambda p: p.name.lower(),
+            )
+            for c in candidates:
+                add(c)
+        except OSError:
+            pass
+
+    if not repos:
+        add(Path("/home/hqj/StockPrediction"))
+    return repos
+
+
 class ConcordHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
 
-def make_handler(repo_path: Path, broadcaster: StateBroadcaster | None = None) -> type[BaseHTTPRequestHandler]:
-    stream_hub = broadcaster or StateBroadcaster(repo_path)
+def make_handler(
+    repo_path_or_registry: Path | WorkspaceRegistry,
+    broadcaster: StateBroadcaster | None = None,
+) -> type[BaseHTTPRequestHandler]:
+    if isinstance(repo_path_or_registry, WorkspaceRegistry):
+        registry = repo_path_or_registry
+    else:
+        registry = WorkspaceRegistry([repo_path_or_registry])
+        if broadcaster is not None:
+            registry._broadcasters[registry.default_id] = broadcaster
 
     class ConcordDashboardHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -579,7 +1051,8 @@ def make_handler(repo_path: Path, broadcaster: StateBroadcaster | None = None) -
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self._send_bytes(status, "application/json; charset=utf-8", body)
 
-        def _serve_sse(self) -> None:
+        def _serve_sse(self, workspace_id: str | None = None) -> None:
+            stream_hub = registry.broadcaster_for(workspace_id)
             q, rev, mode = stream_hub.subscribe()
             try:
                 self.send_response(HTTPStatus.OK)
@@ -613,15 +1086,44 @@ def make_handler(repo_path: Path, broadcaster: StateBroadcaster | None = None) -
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            qs = parse_qs(parsed.query)
+            req_workspace = (qs.get("workspace") or [None])[0]
+            req_channel = (qs.get("channel") or [None])[0]
+            include_archived = (qs.get("include_archived") or ["0"])[0] in ("1", "true", "yes")
+
             if parsed.path == "/api/health":
-                self._send_json(HTTPStatus.OK, {"ok": True, "repo": str(repo_path)})
+                ws_id, ws_path = registry.resolve(req_workspace)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "default_workspace": registry.default_id,
+                        "workspace": ws_id,
+                        "repo": str(ws_path),
+                    },
+                )
+                return
+            if parsed.path == "/api/workspaces":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "default_workspace": registry.default_id,
+                        "workspaces": registry.list_workspaces(),
+                    },
+                )
                 return
             if parsed.path == "/api/stream":
-                self._serve_sse()
+                self._serve_sse(req_workspace)
                 return
             if parsed.path == "/api/state":
                 try:
-                    data = load_concord_state(repo_path)
+                    ws_id, ws_path = registry.resolve(req_workspace)
+                    data = load_concord_state(
+                        ws_path,
+                        channel=req_channel,
+                        include_archived=include_archived,
+                        workspace_id=ws_id,
+                    )
                     self._send_json(HTTPStatus.OK, data)
                 except Exception as exc:  # pragma: no cover
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
@@ -706,23 +1208,35 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Read-only web dashboard for Concord")
     parser.add_argument(
         "--repo",
-        default="/home/hqj/StockPrediction",
-        help="Path to repository containing .concord/concord.db",
+        action="append",
+        default=[],
+        help="Path to repository containing .concord/concord.db (repeatable)",
+    )
+    parser.add_argument(
+        "--no-discover",
+        action="store_true",
+        help="Disable automatic discovery of sibling repositories under $HOME",
     )
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8788, help="Bind port (default: 8788)")
     args = parser.parse_args()
 
-    repo_path = Path(args.repo).expanduser().resolve()
-    broadcaster = StateBroadcaster(repo_path)
-    server = ConcordHTTPServer((args.host, args.port), make_handler(repo_path, broadcaster))
-    print(f"Concord Web Dashboard running at http://{args.host}:{args.port} (repo: {repo_path})", flush=True)
+    explicit = [Path(r) for r in args.repo]
+    repos = discover_workspaces(explicit, auto_discover=not args.no_discover)
+    registry = WorkspaceRegistry(repos)
+    registry.broadcaster_for(registry.default_id)
+    server = ConcordHTTPServer((args.host, args.port), make_handler(registry))
+    print(
+        f"Concord Web Dashboard running at http://{args.host}:{args.port} "
+        f"(default: {registry.default_id}, workspaces: {len(repos)})",
+        flush=True,
+    )
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        broadcaster.stop()
+        registry.stop_all()
         server.server_close()
 
 
