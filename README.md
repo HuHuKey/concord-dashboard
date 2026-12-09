@@ -43,6 +43,7 @@
 | **Message Thread (`interactions`)** | Linear-inspired cross-agent chat stream with XSS-safe Markdown rendering, 3-minute time separators, live-only entrance animations, smart scroll stickiness, and unread pills |
 | **Activity Timeline (`timeline`)** | Switch seamlessly between chronological date grouping and collapsible per-task lifecycle groups (`今天` / `昨天` / date) with inline task inspection |
 | **Task Overview & Drawer (`tasks`)** | Filterable task table (`active`, `review_ready`, `completed`, `closed`, etc.) paired with a global slide-over Task Context drawer (`#task-drawer`) |
+| **Template Composer (`composer`)** | Decoupled `Role × Formation × Topic × ACP Runtime` workbench with custom Popover selectors (`Co-Scientist`, `AI Scientist-v2`, `Virtual Lab`, `Dual-Review Multi-Worker`, etc.), dynamic worker slot scaling (`+` / `×`), conflict & overlap checks, and HTTP-safe one-click ACP prompt copy |
 | **Themes & Shortcuts** | Persistent Light / Dark / System theme switcher (`concord.theme`), `/` to focus search, `Esc` to clear/blur search or close the drawer |
 
 ---
@@ -123,16 +124,19 @@ systemctl --user enable --now concord-dashboard.service
 </p>
 
 <details>
-<summary><strong>Directory &amp; ES Module Breakdown (<code>server.py</code> + 11 frontend modules)</strong></summary>
+<summary><strong>Directory &amp; ES Module Breakdown (<code>server.py</code> + 13 frontend modules)</strong></summary>
 
 ```text
 concord-dashboard/
 ├── server.py           # Read-only SQLite state loader, inotify SSE broadcaster & HTTP server
 ├── index.html          # Shell layout, topbar KPI strip, tabs & task context drawer
 ├── style.css           # Light/dark CSS variables, layout, timeline, graph & chat thread styles
+├── composer.css        # Cold-slate styles for Template Composer & custom Popover dropdowns
 ├── app.js              # Entry coordinator: tab switching, KPI strip, shortcuts & lifecycle init
 ├── js/
-│   ├── actions.js      # Acyclic callback registry decoupling UI modules
+│   ├── actions.js          # Acyclic callback registry decoupling UI modules
+│   ├── composer.js         # Multi-agent Template Composer UI, custom Popovers & one-click copy
+│   ├── template-engine.js  # Pure Role × Formation × Topic × ACP prompt compiler & validator
 │   ├── graph.js        # Ego-centric collaboration SVG graph, pan/zoom/drag & guide card
 │   ├── markdown.js     # Zero-dependency XSS-safe Markdown renderer with bounded cache
 │   ├── messages.js     # Chat-style cross-agent thread, upward lazy loading & sort controls
@@ -153,13 +157,14 @@ concord-dashboard/
 
 ## API Contract
 
-All frontend views talk to `server.py` exclusively through three read-only endpoints:
+All frontend views talk to `server.py` exclusively through four read-only endpoints:
 
 | Method & Path | Response Type | Purpose |
 | :--- | :--- | :--- |
 | `GET /api/health` | `application/json` | Health probe returning `{ "ok": true, "repo": "<path>" }` |
 | `GET /api/state` | `application/json` | Full snapshot (`agents`, `tasks`, `messages`, `events`, `alerts`, `repo`, `repo_name`, `generated_at`) queried via SQLite `?mode=ro` |
 | `GET /api/stream` | `text/event-stream` | Server-Sent Events (`ready`, `state`, `liveness`) triggered by SQLite/WAL `inotify` changes |
+| `GET /api/templates` | `application/json` | Multi-agent template catalog (`roles`, `formations`, `topics`, `runtimes`, `recipes`) merging built-in templates with read-only `~/.concord/templates/` and `<repo>/.concord/templates/` overrides |
 
 Static entry assets (`/`, `/style.css`, `/app.js`, `/js/*`) are served with `Cache-Control: no-store`, while `/icons/*` is served with `Cache-Control: public, max-age=86400` and strict path-traversal guards.
 
