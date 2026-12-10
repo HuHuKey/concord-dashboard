@@ -639,9 +639,9 @@ def _compute_file_heatmap(tasks: list[dict[str, Any]]) -> dict[str, Any]:
         t_cnt = len(rec["tasks"])
         p_cnt = len(rec["open_prs"])
         a_cnt = len(rec["agents"])
-        if t_cnt >= 2 or p_cnt >= 2 or (a_cnt >= 2 and p_cnt >= 1):
+        if p_cnt >= 2 or (t_cnt >= 2 and p_cnt >= 1):
             severity = "critical"
-        elif a_cnt >= 2 or (t_cnt >= 1 and p_cnt >= 1):
+        elif t_cnt >= 2:
             severity = "warning"
         else:
             severity = "normal"
@@ -798,6 +798,7 @@ def load_concord_state(
                 pr["reviews"] = pr_reviews
                 pr["review_summary"] = _summarize_contribution_reviews(pr, pr_reviews)
                 contributions_by_task.setdefault(pr["task_id"], []).append(pr)
+
         for row in conn.execute("SELECT * FROM tasks ORDER BY updated_at DESC"):
             t = dict(row)
             for field in ("expected_files", "modules", "domains", "risk_tags"):
