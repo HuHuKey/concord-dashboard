@@ -258,10 +258,10 @@ def _init_v25_db(concord_dir: Path) -> Path:
 
         INSERT INTO task_contributions (
           project, task_id, pr_number, author_agent_id, title, what_changed,
-          status, base_version, revision, created_at, updated_at
+          status, base_version, revision, tests_run, created_at, updated_at
         ) VALUES (
           '', 'FEAT-01', 1, 'codex:worker1', 'Add console actions', 'Initial implementation',
-          'open', 2, 1, '2026-12-10T01:02:00.000Z', '2026-12-10T01:02:00.000Z'
+          'open', 2, 1, '["pytest: 12 passed, 0 failed"]', '2026-12-10T01:02:00.000Z', '2026-12-10T01:02:00.000Z'
         );
         """
     )
