@@ -22,6 +22,20 @@ import time
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
+from console_actions import (
+    ConsoleActionError,
+    archive_channel,
+    evaluate_pr_test_gate,
+    kick_agent,
+    merge_pr,
+    notify_conflict_coordinator,
+    review_pr,
+    steer_agent,
+)
+from postmortem import (
+    build_postmortem_report,
+    render_postmortem_markdown,
+)
 from auth import (
     AuthConfig,
     is_loopback_host,
@@ -505,6 +519,7 @@ def _summarize_contribution_reviews(
     changes_requested_by = [r for r, v in latest_decision.items() if v == "request_changes"]
 
     status = str(contribution.get("status") or "open")
+    test_gate = evaluate_pr_test_gate(contribution.get("tests_run"))
     blocking_reasons: list[str] = []
     if status == "merged":
         blocking_reasons.append("PR is already merged.")
@@ -512,14 +527,137 @@ def _summarize_contribution_reviews(
         blocking_reasons.append("PR is closed.")
     if changes_requested_by:
         blocking_reasons.append(f"Changes requested by: {', '.join(changes_requested_by)}.")
+    if status not in {"merged", "closed"} and test_gate["status"] != "passed":
+        blocking_reasons.append(test_gate["reason"])
+
+    mergeable = status not in {"merged", "closed"} and len(changes_requested_by) == 0
+    merge_gate_ready = mergeable and test_gate["status"] == "passed"
 
     return {
         "approved_by": approved_by,
         "changes_requested_by": changes_requested_by,
         "commented_by": commenters,
         "review_count": len(reviews),
-        "mergeable": status not in {"merged", "closed"} and len(changes_requested_by) == 0,
+        "mergeable": mergeable,
+        "test_gate": test_gate,
+        "merge_gate_ready": merge_gate_ready,
         "blocking_reasons": blocking_reasons,
+    }
+
+
+def _compute_file_heatmap(tasks: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate expected_files (active/review tasks) & changed_files (open PRs) into a conflict heatmap."""
+    active_statuses = {"active", "in_progress", "review_ready", "handoff", "handoff_offered", "claimed"}
+    by_file: dict[str, dict[str, Any]] = {}
+
+    def _entry(path: str) -> dict[str, Any]:
+        if path not in by_file:
+            by_file[path] = {
+                "file": path,
+                "tasks": [],
+                "open_prs": [],
+                "agents": [],
+                "_seen_tasks": set(),
+                "_seen_prs": set(),
+                "_seen_agents": set(),
+                "coordinator_agent_id": None,
+            }
+        return by_file[path]
+
+    for task in tasks:
+        t_id = str(task.get("task_id") or "")
+        t_status = str(task.get("status") or "")
+        t_owner = str(task.get("assigned_agent_id") or task.get("agent_id") or "").strip()
+        if t_status in active_statuses:
+            for raw_f in task.get("expected_files") or []:
+                fp = str(raw_f or "").strip()
+                if not fp:
+                    continue
+                rec = _entry(fp)
+                if t_id and t_id not in rec["_seen_tasks"]:
+                    rec["_seen_tasks"].add(t_id)
+                    rec["tasks"].append(
+                        {
+                            "task_id": t_id,
+                            "title": str(task.get("title") or ""),
+                            "status": t_status,
+                            "agent_id": t_owner,
+                        }
+                    )
+                if t_owner:
+                    if not rec["coordinator_agent_id"]:
+                        rec["coordinator_agent_id"] = t_owner
+                    if t_owner not in rec["_seen_agents"]:
+                        rec["_seen_agents"].add(t_owner)
+                        rec["agents"].append(t_owner)
+
+        for pr in task.get("contributions") or []:
+            pr_status = str(pr.get("status") or "")
+            if pr_status in {"merged", "closed"}:
+                continue
+            pr_num = int(pr.get("pr_number") or 0)
+            pr_author = str(pr.get("author_agent_id") or "").strip()
+            pr_key = f"{t_id}#{pr_num}"
+            for raw_f in pr.get("changed_files") or []:
+                fp = str(raw_f or "").strip()
+                if not fp:
+                    continue
+                rec = _entry(fp)
+                if pr_key not in rec["_seen_prs"]:
+                    rec["_seen_prs"].add(pr_key)
+                    rec["open_prs"].append(
+                        {
+                            "task_id": t_id,
+                            "pr_number": pr_num,
+                            "title": str(pr.get("title") or ""),
+                            "author_agent_id": pr_author,
+                            "status": pr_status,
+                        }
+                    )
+                if t_id and t_id not in rec["_seen_tasks"]:
+                    rec["_seen_tasks"].add(t_id)
+                    rec["tasks"].append(
+                        {
+                            "task_id": t_id,
+                            "title": str(task.get("title") or ""),
+                            "status": t_status,
+                            "agent_id": t_owner,
+                        }
+                    )
+                if t_owner and not rec["coordinator_agent_id"]:
+                    rec["coordinator_agent_id"] = t_owner
+                for aid in (pr_author, t_owner):
+                    if aid and aid not in rec["_seen_agents"]:
+                        rec["_seen_agents"].add(aid)
+                        rec["agents"].append(aid)
+
+    files: list[dict[str, Any]] = []
+    for rec in by_file.values():
+        rec.pop("_seen_tasks", None)
+        rec.pop("_seen_prs", None)
+        rec.pop("_seen_agents", None)
+        t_cnt = len(rec["tasks"])
+        p_cnt = len(rec["open_prs"])
+        a_cnt = len(rec["agents"])
+        if p_cnt >= 2 or (t_cnt >= 2 and p_cnt >= 1):
+            severity = "critical"
+        elif t_cnt >= 2:
+            severity = "warning"
+        else:
+            severity = "normal"
+        rec["touch_count"] = t_cnt + p_cnt
+        rec["heat_score"] = a_cnt * 3 + p_cnt * 2 + t_cnt
+        rec["severity"] = severity
+        files.append(rec)
+
+    sev_rank = {"critical": 0, "warning": 1, "normal": 2}
+    files.sort(key=lambda item: (sev_rank.get(item["severity"], 9), -item["heat_score"], item["file"]))
+    conflict_count = sum(1 for f in files if f["severity"] in {"critical", "warning"})
+    return {
+        "files": files[:40],
+        "total_files": len(files),
+        "conflict_count": conflict_count,
+        "hottest_file": files[0]["file"] if files else None,
     }
 
 
@@ -549,6 +687,7 @@ def load_concord_state(
             "messages": [],
             "events": [],
             "counts": {"online": 0, "offline": 0, "archived": 0, "ephemeral": 0},
+            "file_heatmap": {"files": [], "total_files": 0, "conflict_count": 0, "hottest_file": None},
             "alerts": {"overlaps": [], "failed_messages": []},
         }
 
@@ -659,6 +798,7 @@ def load_concord_state(
                 pr["reviews"] = pr_reviews
                 pr["review_summary"] = _summarize_contribution_reviews(pr, pr_reviews)
                 contributions_by_task.setdefault(pr["task_id"], []).append(pr)
+
         for row in conn.execute("SELECT * FROM tasks ORDER BY updated_at DESC"):
             t = dict(row)
             for field in ("expected_files", "modules", "domains", "risk_tags"):
@@ -992,6 +1132,7 @@ def load_concord_state(
             "archived": len(archived_agents),
         },
         "collaboration_summary": collaboration_summary,
+        "file_heatmap": _compute_file_heatmap(tasks),
         "alerts": {
             "overlaps": overlaps,
             "failed_messages": failed_messages,
@@ -1551,14 +1692,18 @@ def make_handler(
                 return True
             query_token = (qs.get("token") or [None])[0]
             is_api = parsed.path.startswith("/api/")
+            # Write endpoints never accept credentials from the URL: query
+            # tokens leak into logs/history/Referer, so they are header or
+            # cookie only.
+            allow_query_token = is_api and not parsed.path.startswith("/api/actions/")
             if not is_api and query_token and effective_auth.verify_token(query_token):
-                clean_target = sanitize_next_path(strip_token_from_path(self.path))
+                clean_target = strip_token_from_path(self.path)
                 self._send_redirect(
                     clean_target,
                     set_cookie=effective_auth.build_set_cookie_header(secure=self._is_secure_request()),
                 )
                 return False
-            if self._is_authenticated(query_token=query_token if is_api else None):
+            if self._is_authenticated(query_token=query_token if allow_query_token else None):
                 return True
             if is_api:
                 self._send_json(
@@ -1678,6 +1823,34 @@ def make_handler(
                 except Exception as exc:  # pragma: no cover
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
                 return
+            if parsed.path == "/api/postmortem":
+                try:
+                    _, ws_path = registry.resolve(req_workspace)
+                    req_task_id = (qs.get("task_id") or [None])[0]
+                    req_fmt = ((qs.get("format") or ["json"])[0] or "json").strip().lower()
+                    want_download = (qs.get("download") or ["0"])[0] in ("1", "true", "yes")
+                    report = build_postmortem_report(
+                        ws_path,
+                        task_id=req_task_id,
+                        channel=req_channel,
+                    )
+                    if req_fmt in ("markdown", "md"):
+                        md_text = render_postmortem_markdown(report)
+                        raw = md_text.encode("utf-8")
+                        self.send_response(HTTPStatus.OK)
+                        self.send_header("Content-Type", "text/markdown; charset=utf-8")
+                        self.send_header("Content-Length", str(len(raw)))
+                        self.send_header("Cache-Control", "no-store")
+                        if want_download:
+                            slug = re.sub(r"[^A-Za-z0-9._-]+", "-", (req_task_id or req_channel or ws_path.name)).strip("-") or "postmortem"
+                            self.send_header("Content-Disposition", f'attachment; filename="concord-postmortem-{slug}.md"')
+                        self.end_headers()
+                        self.wfile.write(raw)
+                        return
+                    self._send_json(HTTPStatus.OK, report)
+                except Exception as exc:  # pragma: no cover
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+                return
 
             file_map = {
                 "/": ("index.html", "text/html; charset=utf-8"),
@@ -1741,15 +1914,7 @@ def make_handler(
                     content_length = int(self.headers.get("Content-Length", "0"))
                 except ValueError:
                     content_length = 0
-                if content_length < 0 or content_length > 4096:
-                    self.close_connection = True
-                    self._send_json(
-                        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                        {"error": "Request body too large"},
-                        extra_headers={"Connection": "close"},
-                    )
-                    return
-                raw_body = self.rfile.read(content_length).decode("utf-8", errors="replace")
+                raw_body = self.rfile.read(min(max(content_length, 0), 4096)).decode("utf-8", errors="replace")
                 form = parse_qs(raw_body, keep_blank_values=True)
                 token = (form.get("token") or [""])[0].strip()
                 next_target = sanitize_next_path((form.get("next") or ["/"])[0])
@@ -1774,7 +1939,113 @@ def make_handler(
                     ),
                 )
                 return
+            if parsed.path.startswith("/api/actions/"):
+                qs = parse_qs(parsed.query)
+                if not self._require_auth_or_respond(parsed, qs):
+                    return
+                self._handle_console_action(parsed.path, qs)
+                return
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+        def _read_json_body(self, max_bytes: int = 65536) -> dict[str, Any]:
+            try:
+                content_length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                raise ConsoleActionError(400, "无效的 Content-Length")
+            if content_length < 0 or content_length > max_bytes:
+                raise ConsoleActionError(413, "请求体过大")
+            raw = self.rfile.read(content_length) if content_length > 0 else b"{}"
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                raise ConsoleActionError(400, "请求体必须是合法 JSON")
+            if not isinstance(data, dict):
+                raise ConsoleActionError(400, "请求体必须是 JSON 对象")
+            return data
+
+        def _handle_console_action(self, action_path: str, qs: dict[str, list[str]]) -> None:
+            try:
+                body = self._read_json_body()
+                req_workspace = str(body.get("workspace") or "").strip() or (
+                    qs.get("workspace", [None])[0]
+                )
+                _, ws_path = registry.resolve(req_workspace)
+
+                if action_path == "/api/actions/pr/review":
+                    raw_pr = body.get("pr_number")
+                    try:
+                        pr_number = int(raw_pr) if not isinstance(raw_pr, bool) else -1
+                    except (TypeError, ValueError):
+                        pr_number = -1
+                    result = review_pr(
+                        ws_path,
+                        task_id=str(body.get("task_id") or ""),
+                        pr_number=pr_number,
+                        verdict=str(body.get("verdict") or ""),
+                        comment=str(body.get("comment") or ""),
+                        reviewer_alias=str(body.get("reviewer_alias") or "人类控制台"),
+                    )
+                elif action_path == "/api/actions/pr/merge":
+                    raw_pr = body.get("pr_number")
+                    try:
+                        pr_number = int(raw_pr) if not isinstance(raw_pr, bool) else -1
+                    except (TypeError, ValueError):
+                        pr_number = -1
+                    result = merge_pr(
+                        ws_path,
+                        task_id=str(body.get("task_id") or ""),
+                        pr_number=pr_number,
+                        comment=str(body.get("comment") or ""),
+                        reviewer_alias=str(body.get("reviewer_alias") or "人类控制台"),
+                        force=body.get("force") is True,
+                    )
+                elif action_path == "/api/actions/conflict/notify":
+                    result = notify_conflict_coordinator(
+                        ws_path,
+                        file_path=str(body.get("file_path") or ""),
+                        tasks=body.get("tasks") if isinstance(body.get("tasks"), list) else [],
+                        open_prs=body.get("open_prs") if isinstance(body.get("open_prs"), list) else [],
+                        recipient_agent_id=str(body.get("recipient_agent_id") or "") or None,
+                        note=str(body.get("note") or ""),
+                        channel_id=str(body.get("channel_id") or "") or None,
+                        sender_alias=str(body.get("sender_alias") or "人类控制台"),
+                    )
+                elif action_path == "/api/actions/agent/steer":
+                    result = steer_agent(
+                        ws_path,
+                        recipient_agent_id=str(body.get("recipient_agent_id") or ""),
+                        content=str(body.get("content") or ""),
+                        task_id=str(body.get("task_id") or "") or None,
+                        channel_id=str(body.get("channel_id") or "") or None,
+                        expects_reply=body.get("expects_reply") is not False,
+                        sender_alias=str(body.get("sender_alias") or "人类控制台"),
+                    )
+                elif action_path == "/api/actions/channel/archive":
+                    result = archive_channel(
+                        ws_path,
+                        channel_id=str(body.get("channel_id") or ""),
+                        archived=body.get("archived") is not False,
+                    )
+                elif action_path == "/api/actions/agent/kick":
+                    result = kick_agent(
+                        ws_path,
+                        agent_id=str(body.get("agent_id") or ""),
+                        reason=str(body.get("reason") or ""),
+                    )
+                else:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Unknown console action"})
+                    return
+                self._send_json(HTTPStatus.OK, result)
+            except ConsoleActionError as exc:
+                payload: dict[str, Any] = {"ok": False, "error": exc.message}
+                if getattr(exc, "extra", None):
+                    payload.update(exc.extra)
+                self._send_json(exc.status_code, payload)
+            except Exception as exc:  # pragma: no cover
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"ok": False, "error": str(exc)},
+                )
 
         def _serve_static_dir(
             self,
