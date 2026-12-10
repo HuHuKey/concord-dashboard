@@ -15,7 +15,7 @@ from dataclasses import dataclass
 import hashlib
 import hmac
 import html
-from http.cookies import SimpleCookie
+from http.cookies import CookieError, SimpleCookie
 import ipaddress
 import os
 import secrets
@@ -62,7 +62,7 @@ class AuthConfig:
         jar = SimpleCookie()
         try:
             jar.load(cookie_header)
-        except Exception:
+        except CookieError:
             return False
         morsel = jar.get(AUTH_COOKIE_NAME)
         if morsel is None or not morsel.value:
@@ -136,7 +136,7 @@ def resolve_auth_config(
         return AuthConfig(token=None, auto_generated=False, disabled_explicitly=True)
 
     env_map = os.environ if env is None else env
-    raw_token = cli_token if cli_token is not None else env_map.get(AUTH_ENV_VAR)
+    raw_token = cli_token if (isinstance(cli_token, str) and cli_token.strip()) else env_map.get(AUTH_ENV_VAR)
     cleaned = raw_token.strip() if isinstance(raw_token, str) else ""
     if cleaned:
         return AuthConfig(token=cleaned, auto_generated=False, disabled_explicitly=False)
@@ -156,7 +156,12 @@ def sanitize_next_path(raw_next: str | None) -> str:
     if not raw_next:
         return "/"
     candidate = raw_next.strip()
-    if "\\" in candidate or not candidate.startswith("/") or candidate.startswith("//"):
+    if (
+        "\\" in candidate
+        or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in candidate)
+        or not candidate.startswith("/")
+        or candidate.startswith("//")
+    ):
         return "/"
     parsed = urlsplit(candidate)
     if parsed.scheme or parsed.netloc:

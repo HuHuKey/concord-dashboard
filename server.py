@@ -1552,7 +1552,7 @@ def make_handler(
             query_token = (qs.get("token") or [None])[0]
             is_api = parsed.path.startswith("/api/")
             if not is_api and query_token and effective_auth.verify_token(query_token):
-                clean_target = strip_token_from_path(self.path)
+                clean_target = sanitize_next_path(strip_token_from_path(self.path))
                 self._send_redirect(
                     clean_target,
                     set_cookie=effective_auth.build_set_cookie_header(secure=self._is_secure_request()),
@@ -1741,7 +1741,15 @@ def make_handler(
                     content_length = int(self.headers.get("Content-Length", "0"))
                 except ValueError:
                     content_length = 0
-                raw_body = self.rfile.read(min(max(content_length, 0), 4096)).decode("utf-8", errors="replace")
+                if content_length < 0 or content_length > 4096:
+                    self.close_connection = True
+                    self._send_json(
+                        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                        {"error": "Request body too large"},
+                        extra_headers={"Connection": "close"},
+                    )
+                    return
+                raw_body = self.rfile.read(content_length).decode("utf-8", errors="replace")
                 form = parse_qs(raw_body, keep_blank_values=True)
                 token = (form.get("token") or [""])[0].strip()
                 next_target = sanitize_next_path((form.get("next") or ["/"])[0])

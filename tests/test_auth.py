@@ -54,6 +54,13 @@ class AuthPolicyTests(unittest.TestCase):
         )
         self.assertEqual(cli_cfg.token, "cli-secret-456")
 
+        blank_cli_cfg = resolve_auth_config(
+            host="127.0.0.1",
+            cli_token="  ",
+            env={AUTH_ENV_VAR: "env-secret-123"},
+        )
+        self.assertEqual(blank_cli_cfg.token, "env-secret-123")
+
         disabled_cfg = resolve_auth_config(
             host="0.0.0.0",
             no_auth=True,
@@ -67,6 +74,8 @@ class AuthPolicyTests(unittest.TestCase):
         self.assertEqual(sanitize_next_path("/?channel=dev"), "/?channel=dev")
         self.assertEqual(sanitize_next_path("//evil.example/phish"), "/")
         self.assertEqual(sanitize_next_path(r"/\evil.example/phish"), "/")
+        self.assertEqual(sanitize_next_path("/\t/evil.example/phish"), "/")
+        self.assertEqual(sanitize_next_path("/ok\r\nLocation: https://evil.example"), "/")
         self.assertEqual(sanitize_next_path("https://evil.example/phish"), "/")
         self.assertEqual(sanitize_next_path("javascript:alert(1)"), "/")
 
