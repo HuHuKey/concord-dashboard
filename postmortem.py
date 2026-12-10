@@ -288,15 +288,24 @@ def build_postmortem_report(
             ev_cols = _table_columns(conn, "events")
             clauses = []
             params = []
+            skip_events_query = False
             if clean_task_id:
                 clauses.append("task_id = ?")
                 params.append(clean_task_id)
-            elif clean_channel and "channel_id" in ev_cols:
-                clauses.append("COALESCE(channel_id, 'general') = ?")
-                params.append(clean_channel)
-            where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-            row = conn.execute(f"SELECT COUNT(*) AS cnt FROM events {where}", params).fetchone()
-            event_count = int(row["cnt"] or 0) if row else 0
+            elif clean_channel:
+                if "channel_id" in ev_cols:
+                    clauses.append("COALESCE(channel_id, 'general') = ?")
+                    params.append(clean_channel)
+                elif scoped_task_ids:
+                    placeholders = ", ".join("?" for _ in scoped_task_ids)
+                    clauses.append(f"task_id IN ({placeholders})")
+                    params.extend(sorted(scoped_task_ids))
+                else:
+                    skip_events_query = True
+            if not skip_events_query:
+                where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+                row = conn.execute(f"SELECT COUNT(*) AS cnt FROM events {where}", params).fetchone()
+                event_count = int(row["cnt"] or 0) if row else 0
 
         # ---- Aggregate Contributors, PR Lifecycle, Bug Interceptions, Bottlenecks ----
         contributors_map: dict[str, dict[str, Any]] = {}
@@ -641,6 +650,10 @@ def build_postmortem_report(
         conn.close()
 
 
+def _md_cell(value: Any) -> str:
+    return str(value if value is not None else "").replace("\r", " ").replace("\n", " ").replace("|", "\\|").strip()
+
+
 def render_postmortem_markdown(report: dict[str, Any]) -> str:
     """Render a structured postmortem report dictionary into clean Markdown."""
     scope = report.get("scope") or {}
@@ -682,7 +695,7 @@ def render_postmortem_markdown(report: dict[str, Any]) -> str:
     ]
     for label, stat in stage_rows:
         lines.append(
-            f"| {label} | {stat.get('count', 0)} | {_fmt_duration(stat.get('avg_sec'))} | {_fmt_duration(stat.get('max_sec'))} | {stat.get('slowest') or '—'} |"
+            f"| {label} | {stat.get('count', 0)} | {_fmt_duration(stat.get('avg_sec'))} | {_fmt_duration(stat.get('max_sec'))} | {_md_cell(stat.get('slowest')) or '—'} |"
         )
 
     findings = bn.get("top_findings") or []
@@ -733,9 +746,9 @@ def render_postmortem_markdown(report: dict[str, Any]) -> str:
         for p in prs:
             files_str = ", ".join(f"`{f}`" for f in (p.get("changed_files") or [])[:4]) or "—"
             lines.append(
-                f"| {p['task_id']} #{p['pr_number']} {p['title']} | {p['author_alias']} | {p['status']} | "
+                f"| {_md_cell(p['task_id'])} #{p['pr_number']} {_md_cell(p['title'])} | {_md_cell(p['author_alias'])} | {_md_cell(p['status'])} | "
                 f"rev {p['revision']} / {p['rework_rounds']} 轮 | {_fmt_duration(p.get('first_review_wait_sec'))} | "
-                f"{_fmt_duration(p.get('open_to_merge_sec'))} | {files_str} |"
+                f"{_fmt_duration(p.get('open_to_merge_sec'))} | {_md_cell(files_str)} |"
             )
     else:
         lines.append("_本次范围内暂无 PR 记录。_")
