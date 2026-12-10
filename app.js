@@ -39,6 +39,13 @@ function renderKpis(d) {
   const tasks = d.tasks || [];
   const reviewReady = tasks.filter((t) => t.status === "review_ready" || t.status === "handoff").length;
   const activeTasks = tasks.filter((t) => t.status === "active" || t.status === "in_progress").length;
+  const collab = d.collaboration_summary || {};
+  const openPrs = Number(collab.open_prs || 0);
+  const mergedPrs = Number(collab.merged_prs || 0);
+  const prKpiSub =
+    openPrs > 0 || mergedPrs > 0
+      ? `${activeTasks} 进行中 · ${openPrs} 待合并 PR · ${mergedPrs} 已合并`
+      : `${activeTasks} 进行中 · ${reviewReady} 待审查/交接`;
   const messages = d.messages || [];
   const events = d.events || [];
   const overlaps = (d.alerts?.overlaps || []).length;
@@ -57,7 +64,7 @@ function renderKpis(d) {
     <button type="button" class="kpi-card" data-jump="tasks">
       <span class="kpi-label">任务总览</span>
       <span class="kpi-value">${tasks.length}</span>
-      <span class="kpi-sub">${activeTasks} 进行中 · ${reviewReady} 待审查/交接</span>
+      <span class="kpi-sub">${prKpiSub}</span>
     </button>
     <button type="button" class="kpi-card ${overlaps ? "is-alerting" : ""}" data-jump="tasks">
       <span class="kpi-label">范围重叠告警</span>

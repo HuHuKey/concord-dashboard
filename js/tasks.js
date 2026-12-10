@@ -1,4 +1,4 @@
-// Task status badges, task table view, task detail context, and global slide-over drawer.
+// Task status badges, task table view, task detail context (with GitHub PR-style collaboration), and global slide-over drawer.
 import { actions } from "./actions.js";
 import { renderParagraphs } from "./markdown.js";
 import { els, matchesFilter, state } from "./state.js";
@@ -25,11 +25,38 @@ const TASK_STATUS_META = {
   blocked: { cls: "is-blocked", label: "阻塞", group: "other" },
 };
 
+const PR_STATUS_META = {
+  open: { cls: "is-pr-open", label: "待评审", icon: "●" },
+  approved: { cls: "is-pr-approved", label: "已批准", icon: "✓" },
+  changes_requested: { cls: "is-pr-changes", label: "需修改", icon: "!" },
+  merged: { cls: "is-pr-merged", label: "已合并", icon: "⎇" },
+  closed: { cls: "is-pr-closed", label: "已关闭", icon: "×" },
+};
+
+const ROLE_META = {
+  owner: { cls: "is-role-owner", label: "负责人" },
+  maintainer: { cls: "is-role-maintainer", label: "维护者" },
+  contributor: { cls: "is-role-contributor", label: "协作者" },
+  reviewer: { cls: "is-role-reviewer", label: "评审者" },
+};
+
+const REVIEW_VERDICT_META = {
+  approve: { cls: "is-verdict-approve", label: "批准" },
+  request_changes: { cls: "is-verdict-changes", label: "要求修改" },
+  comment: { cls: "is-verdict-comment", label: "评论" },
+};
+
 const GIT_BRANCH_SVG =
   '<svg class="branch-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor"' +
   ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="8" r="2"/>' +
   '<path d="M6 8v8"/><path d="M18 10a4 4 0 0 1-4 4h-2a4 4 0 0 0-4 4"/></svg>';
+
+const GIT_PR_SVG =
+  '<svg class="pr-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor"' +
+  ' stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<circle cx="4.5" cy="3.5" r="1.75"/><circle cx="4.5" cy="12.5" r="1.75"/><circle cx="11.5" cy="12.5" r="1.75"/>' +
+  '<path d="M4.5 5.25v5.5"/><path d="M11.5 10.75V6.5a2 2 0 0 0-2-2H7.5"/><path d="M9 3 7.25 4.5 9 6"/></svg>';
 
 const TASK_STATUS_PILLS = [
   ["all", "全部"],
@@ -56,12 +83,67 @@ function branchPillHtml(branch) {
   );
 }
 
+function prSummaryPillHtml(task) {
+  const prs = task.contributions || [];
+  if (!prs.length) return "";
+  const changes = prs.filter((p) => p.status === "changes_requested").length;
+  const approved = prs.filter((p) => p.status === "approved").length;
+  const open = prs.filter((p) => p.status === "open").length;
+  const merged = prs.filter((p) => p.status === "merged").length;
+
+  let cls = "is-pr-merged";
+  let text = `${merged} 已合并`;
+  if (changes > 0) {
+    cls = "is-pr-changes";
+    text = `${changes} 需修改`;
+  } else if (approved > 0) {
+    cls = "is-pr-approved";
+    text = `${approved} 可合并`;
+  } else if (open > 0) {
+    cls = "is-pr-open";
+    text = `${open} 待审`;
+  } else if (merged === 0) {
+    cls = "is-pr-closed";
+    text = `${prs.length} 已关闭`;
+  }
+  const title = `共 ${prs.length} 个协作 PR（待审 ${open} · 需修改 ${changes} · 已批准 ${approved} · 已合并 ${merged}）`;
+  return (
+    '<span class="task-pr-pill ' + cls + '" title="' + esc(title) + '">' +
+    GIT_PR_SVG + "<span>PR · " + esc(text) + "</span></span>"
+  );
+}
+
+function collaboratorStackHtml(task) {
+  const owner = task.assigned_agent_id || task.agent_id || "";
+  const collabs = (task.collaborators || []).filter((c) => c.agent_id && c.agent_id !== owner);
+  if (!collabs.length) return "";
+  const shown = collabs.slice(0, 3);
+  const extra = collabs.length - shown.length;
+  const names = collabs.map((c) => `${agentShortName(c.agent_id)} (${ROLE_META[c.role]?.label || c.role})`).join("、");
+  return (
+    '<span class="collab-avatar-stack" title="协作者: ' + esc(names) + '">' +
+    shown
+      .map((c) => '<span class="collab-mini-avatar">' + agentIconHtml(c.agent_id) + "</span>")
+      .join("") +
+    (extra > 0 ? `<span class="collab-mini-more">+${extra}</span>` : "") +
+    "</span>"
+  );
+}
+
 // 任务是否在当前 Agent / 关键词筛选下可见
 export function taskVisibleUnderFilters(task) {
   if (!task) return false;
   if (state.selectedAgent) {
     const owners = [task.agent_id, task.assigned_agent_id, task.owner].filter(Boolean);
-    if (!owners.includes(state.selectedAgent)) return false;
+    const collabIds = (task.collaborators || []).map((c) => c.agent_id).filter(Boolean);
+    const prAuthors = (task.contributions || []).map((p) => p.author_agent_id).filter(Boolean);
+    if (
+      !owners.includes(state.selectedAgent) &&
+      !collabIds.includes(state.selectedAgent) &&
+      !prAuthors.includes(state.selectedAgent)
+    ) {
+      return false;
+    }
   }
   return matchesFilter(task);
 }
@@ -103,11 +185,185 @@ function renderBullets(items) {
   return `<ul class="plain-list">${items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
 }
 
+function renderCollaboratorsSection(task) {
+  const owner = task.assigned_agent_id || task.agent_id || "";
+  const collabs = task.collaborators || [];
+  if (!collabs.length && !owner) return "";
+
+  const members = [];
+  if (owner) {
+    members.push({
+      agent_id: owner,
+      role: "owner",
+      branch: task.branch || null,
+    });
+  }
+  for (const c of collabs) {
+    if (c.agent_id === owner) continue;
+    members.push(c);
+  }
+
+  return `
+    <div class="collab-section">
+      <div class="kv-label">任务协作成员（${members.length}）</div>
+      <div class="collab-roster">
+        ${members
+          .map((m) => {
+            const roleMeta = ROLE_META[m.role] || { cls: "is-role-contributor", label: m.role || "协作者" };
+            return `
+              <div class="collab-member" title="${esc(m.agent_id)}">
+                <span class="collab-member-avatar">${agentIconHtml(m.agent_id)}</span>
+                <span class="collab-member-name">${esc(agentShortName(m.agent_id))}</span>
+                <span class="role-badge ${roleMeta.cls}">${esc(roleMeta.label)}</span>
+                ${m.branch ? `<span class="collab-member-branch mono" title="${esc(m.branch)}">${GIT_BRANCH_SVG}<span>${esc(m.branch)}</span></span>` : ""}
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    </div>
+  `;
+}
+
+function renderPrCard(pr) {
+  const statusMeta = PR_STATUS_META[pr.status] || { cls: "is-pr-open", label: pr.status || "open", icon: "●" };
+  const summary = pr.review_summary || {};
+  const approvedBy = summary.approved_by || [];
+  const changesBy = summary.changes_requested_by || [];
+  const reviews = pr.reviews || [];
+
+  let gateBadge = "";
+  if (pr.status === "merged") {
+    const merger = pr.merged_by_agent_id ? agentShortName(pr.merged_by_agent_id) : "owner";
+    const mergeVer = pr.merge_commit_version ? ` → v${pr.merge_commit_version}` : "";
+    gateBadge = `<span class="pr-gate-chip is-merged">已由 ${esc(merger)} 合并${esc(mergeVer)}</span>`;
+  } else if (pr.status === "closed") {
+    const reason = pr.close_reason ? ` · ${pr.close_reason}` : "";
+    gateBadge = `<span class="pr-gate-chip is-closed">已关闭${esc(reason)}</span>`;
+  } else if (changesBy.length > 0) {
+    gateBadge = `<span class="pr-gate-chip is-blocked">待修改 · ${esc(changesBy.map(agentShortName).join("、"))}</span>`;
+  } else if (approvedBy.length > 0) {
+    gateBadge = `<span class="pr-gate-chip is-ready">已批准 · 可合并 (${approvedBy.length})</span>`;
+  } else {
+    gateBadge = '<span class="pr-gate-chip is-open">等待评审 / 可合并</span>';
+  }
+
+  const reviewersHtml =
+    approvedBy.length || changesBy.length
+      ? `
+        <div class="pr-reviewers-row">
+          ${approvedBy
+            .map(
+              (a) =>
+                `<span class="pr-reviewer-pill is-verdict-approve" title="${esc(a)}">✓ ${esc(agentShortName(a))}</span>`,
+            )
+            .join("")}
+          ${changesBy
+            .map(
+              (a) =>
+                `<span class="pr-reviewer-pill is-verdict-changes" title="${esc(a)}">! ${esc(agentShortName(a))}</span>`,
+            )
+            .join("")}
+        </div>
+      `
+      : "";
+
+  const reviewsHtml = reviews.length
+    ? `
+      <div class="pr-reviews">
+        <div class="pr-sub-label">评审记录（${reviews.length}）</div>
+        <div class="pr-review-list">
+          ${reviews
+            .map((rv) => {
+              const vm = REVIEW_VERDICT_META[rv.verdict] || { cls: "is-verdict-comment", label: rv.verdict };
+              return `
+                <div class="pr-review-item">
+                  <div class="pr-review-head">
+                    <span class="pr-review-author" title="${esc(rv.reviewer_agent_id)}">
+                      ${agentIconHtml(rv.reviewer_agent_id)}
+                      <span>${esc(agentShortName(rv.reviewer_agent_id))}</span>
+                    </span>
+                    <span class="pr-verdict-badge ${vm.cls}">${esc(vm.label)}</span>
+                    <span class="mono hint">@rev ${esc(rv.revision)}</span>
+                    <span class="mono hint pr-review-time" title="${esc(fmtFull(rv.created_at))}">${esc(fmtRelativeTime(rv.created_at))}</span>
+                  </div>
+                  <div class="pr-review-comment">${esc(rv.comment)}</div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      </div>
+    `
+    : "";
+
+  return `
+    <article class="pr-card ${statusMeta.cls}" data-pr-number="${esc(pr.pr_number)}">
+      <div class="pr-card-head">
+        <div class="pr-card-title-row">
+          <span class="pr-number mono">#${esc(pr.pr_number)}</span>
+          <span class="pr-title">${esc(pr.title)}</span>
+        </div>
+        <span class="pr-status-pill ${statusMeta.cls}">${statusMeta.icon} ${esc(statusMeta.label)}</span>
+      </div>
+      <div class="pr-card-meta">
+        <span class="pr-author" title="${esc(pr.author_agent_id)}">
+          ${agentIconHtml(pr.author_agent_id)}
+          <span>${esc(agentShortName(pr.author_agent_id))}</span>
+        </span>
+        <span class="mono hint">rev ${esc(pr.revision)} · base v${esc(pr.base_version)}</span>
+        ${pr.branch ? branchPillHtml(pr.branch) : ""}
+        <span class="mono hint pr-meta-time" title="${esc(fmtFull(pr.updated_at || pr.created_at))}">${esc(fmtRelativeTime(pr.updated_at || pr.created_at))}</span>
+      </div>
+      <div class="pr-review-bar">
+        ${gateBadge}
+        ${reviewersHtml}
+      </div>
+      <div class="pr-card-body">
+        <div class="detail-summary md-body">${renderParagraphs(pr.what_changed)}</div>
+        ${(pr.changed_files || []).length ? `<div class="pr-field"><div class="pr-sub-label">改动文件</div>${renderChips(pr.changed_files)}</div>` : ""}
+        ${(pr.tests_run || []).length ? `<div class="pr-field"><div class="pr-sub-label">已运行测试</div>${renderBullets(pr.tests_run)}</div>` : ""}
+        ${(pr.decisions || []).length ? `<div class="pr-field"><div class="pr-sub-label">关键决策</div>${renderBullets(pr.decisions)}</div>` : ""}
+        ${(pr.known_risks || []).length ? `<div class="pr-field"><div class="pr-sub-label">已知风险</div>${renderBullets(pr.known_risks)}</div>` : ""}
+      </div>
+      ${reviewsHtml}
+    </article>
+  `;
+}
+
+function renderContributionsSection(task) {
+  const prs = task.contributions || [];
+  const openCount = prs.filter((p) => !["merged", "closed"].includes(p.status)).length;
+  const mergedCount = prs.filter((p) => p.status === "merged").length;
+
+  if (!prs.length) {
+    return `
+      <div class="pr-section">
+        <div class="kv-label">协作提案 / Pull Requests</div>
+        <div class="hint">暂无协作 PR 提案（可通过 <code>collaborate_work</code> 提交与评审）</div>
+      </div>
+    `;
+  }
+
+  const statsText = `${prs.length} 个提案 · ${openCount} 进行中 · ${mergedCount} 已合并`;
+  return `
+    <div class="pr-section">
+      <div class="pr-section-head">
+        <div class="kv-label">协作提案 / Pull Requests</div>
+        <span class="mono hint">${esc(statsText)}</span>
+      </div>
+      <div class="pr-list">
+        ${prs.map(renderPrCard).join("")}
+      </div>
+    </div>
+  `;
+}
+
 export function renderTaskDetail(task) {
   if (!task) {
     els.detailTitle.textContent = "Task Context";
     els.detailSubtitle.textContent = "请选择任务";
-    const emptyHtml = '<div class="empty">点击任务以查看声明文件、Handoff、测试与风险记录。</div>';
+    const emptyHtml = '<div class="empty">点击任务以查看协作者、PR 提案评审、声明文件与交接记录。</div>';
     if (els.taskDetail.dataset.lastHtml !== emptyHtml) {
       els.taskDetail.dataset.lastHtml = emptyHtml;
       els.taskDetail.innerHTML = emptyHtml;
@@ -116,7 +372,12 @@ export function renderTaskDetail(task) {
   }
 
   els.detailTitle.textContent = task.title;
-  els.detailSubtitle.textContent = `${task.task_id} · v${task.version}`;
+  const prCount = (task.contributions || []).length;
+  const collabCount = (task.collaborators || []).length;
+  const subParts = [`${task.task_id}`, `v${task.version}`];
+  if (collabCount > 0) subParts.push(`${collabCount} 协作`);
+  if (prCount > 0) subParts.push(`${prCount} PR`);
+  els.detailSubtitle.textContent = subParts.join(" · ");
 
   const handoffsHtml = (task.handoffs || []).length
     ? task.handoffs
@@ -164,8 +425,10 @@ export function renderTaskDetail(task) {
         <div class="kv-val mono">${esc(fmtDateTime(task.created_at))} → ${esc(fmtDateTime(task.updated_at))}</div>
       </div>
     </div>
+    ${renderCollaboratorsSection(task)}
     <div><div class="kv-label">声明范围（Expected Files）</div>${renderChips(task.expected_files)}</div>
     ${(task.modules || []).length ? `<div><div class="kv-label">模块（Modules）</div>${renderChips(task.modules)}</div>` : ""}
+    ${renderContributionsSection(task)}
     <div><div class="kv-label">Handoffs / 交接记录</div>${handoffsHtml}</div>
     <div><div class="kv-label">进度更新（Updates）</div>${updatesHtml}</div>
   `;
@@ -207,7 +470,7 @@ export function renderTasks(tasks) {
         <tr>
           <th class="col-status">状态</th>
           <th>任务</th>
-          <th class="col-owner">负责人</th>
+          <th class="col-owner">负责人 / 协作</th>
           <th class="col-time">更新时间</th>
         </tr>
       </thead>
@@ -225,13 +488,17 @@ export function renderTasks(tasks) {
                     <span class="task-id">${esc(t.task_id)}</span>
                     <span class="task-ver">v${esc(t.version)}</span>
                     ${branchPillHtml(t.branch)}
+                    ${prSummaryPillHtml(t)}
                   </div>
                 </td>
                 <td class="col-owner">
-                  <span class="task-owner" title="${esc(owner)}">
-                    <span class="task-owner-avatar">${agentIconHtml(owner)}</span>
-                    <span class="task-owner-name">${esc(agentShortName(owner))}</span>
-                  </span>
+                  <div class="task-owner-wrap">
+                    <span class="task-owner" title="${esc(owner)}">
+                      <span class="task-owner-avatar">${agentIconHtml(owner)}</span>
+                      <span class="task-owner-name">${esc(agentShortName(owner))}</span>
+                    </span>
+                    ${collaboratorStackHtml(t)}
+                  </div>
                 </td>
                 <td class="col-time">
                   <div class="task-time-cell">
