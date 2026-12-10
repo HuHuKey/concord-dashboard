@@ -110,9 +110,40 @@ function mountModal({ title, subtitle = "", bodyHtml, footerHtml, onMount }) {
   if (onMount) onMount(backdrop);
 }
 
-export function openPrActionModal({ taskId, prNumber, prTitle = "", mode = "approve" }) {
+export function openPrActionModal({ taskId, prNumber, prTitle = "", mode = "approve", reviewSummary = null }) {
   const isMerge = mode === "merge";
   const isRequestChanges = mode === "request_changes";
+  const testGate = reviewSummary?.test_gate || null;
+  const testStatus = testGate?.status || "unknown";
+  const blockingReasons = reviewSummary?.blocking_reasons || [];
+  const gateBlocked = isMerge && (reviewSummary?.merge_gate_ready === false || testStatus === "missing" || testStatus === "failed");
+  const gateChecklistHtml = isMerge
+    ? `
+      <div class="pr-merge-gate-box ${gateBlocked ? "is-blocked" : "is-ready"}">
+        <div class="pr-merge-gate-title">
+          ${gateBlocked ? "⚠ Merge Gate 未通过" : "✓ Merge Gate 检查通过"}
+        </div>
+        <ul class="pr-merge-gate-list">
+          <li class="${testStatus === "passed" ? "is-ok" : "is-fail"}">
+            测试通过凭证：${esc(testGate?.reason || (testStatus === "passed" ? "已附带测试凭证" : "尚未附带测试通过凭证"))}
+          </li>
+          ${
+            (reviewSummary?.changes_requested_by || []).length
+              ? `<li class="is-fail">评审状态：仍有未解决的 Request Changes（${esc((reviewSummary.changes_requested_by || []).join("、"))}）</li>`
+              : `<li class="is-ok">评审状态：无未解决的打回修改意见</li>`
+          }
+        </ul>
+        ${
+          gateBlocked
+            ? `<label class="hitl-check-row pr-force-check">
+                 <input type="checkbox" id="hitl-pr-force">
+                 <span>忽略 Merge Gate 强制合并（<code>force: true</code>）</span>
+               </label>`
+            : ""
+        }
+      </div>
+    `
+    : "";
   const titleMap = {
     approve: `批准 PR #${prNumber}`,
     request_changes: `打回修改 PR #${prNumber}`,
@@ -133,6 +164,7 @@ export function openPrActionModal({ taskId, prNumber, prTitle = "", mode = "appr
     title: titleMap[mode] || `评审 PR #${prNumber}`,
     subtitle: `${taskId}${prTitle ? ` · ${prTitle}` : ""}`,
     bodyHtml: `
+      ${gateChecklistHtml}
       <label class="hitl-field-label" for="hitl-pr-comment">
         ${isRequestChanges ? "评审说明（必填）" : "说明 / 备注（可选）"}
       </label>
@@ -163,12 +195,16 @@ export function openPrActionModal({ taskId, prNumber, prTitle = "", mode = "appr
         submitBtn.disabled = true;
         try {
           if (isMerge) {
+            const forceCheck = root.querySelector("#hitl-pr-force");
+            const force = Boolean(forceCheck?.checked);
             await postConsoleAction("/api/actions/pr/merge", {
               task_id: taskId,
               pr_number: Number(prNumber),
               comment,
+              require_tests: true,
+              force,
             });
-            showConsoleToast(`已合并 ${taskId} 的 PR #${prNumber}`);
+            showConsoleToast(force ? `已强制合并 ${taskId} 的 PR #${prNumber}` : `已合并 ${taskId} 的 PR #${prNumber}`);
           } else {
             await postConsoleAction("/api/actions/pr/review", {
               task_id: taskId,
@@ -293,4 +329,24 @@ export function openConfirmModal({ title, subtitle = "", description, confirmLab
       });
     },
   });
+}
+
+
+export async function notifyConflictCoordinator({
+  filePath,
+  tasks = [],
+  openPrs = [],
+  coordinatorAgentId = "",
+  note = "",
+}) {
+  const res = await postConsoleAction("/api/actions/conflict/notify", {
+    file_path: filePath,
+    tasks,
+    open_prs: openPrs,
+    recipient_agent_id: coordinatorAgentId || undefined,
+    note,
+    channel_id: state.selectedChannel !== "all" ? state.selectedChannel : undefined,
+  });
+  showConsoleToast(`已提醒主控 Agent (${res.recipient_agent_id}) 处理 ${filePath} 冲突`);
+  return res;
 }

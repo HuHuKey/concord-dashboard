@@ -356,7 +356,9 @@
             <h2>Tasks</h2>
             <div class="filter-pills" id="task-status-filters" role="group" aria-label="任务状态筛选"></div>
             <span class="hint tasks-hint">点击任务查看 Handoff、变更文件、测试与风险详情</span>
+            <button id="tasks-postmortem-btn" class="btn btn-sm tasks-pm-btn" type="button" title="生成并导出协作复盘报告与瓶颈统计">📊 协作复盘</button>
           </div>
+          <div id="file-heatmap-panel" class="file-heatmap-panel hidden"></div>
           <div id="tasks-table-wrap" class="table-wrap"></div>
         </div>
       </div>
@@ -372,7 +374,10 @@
     <div class="panel-head">
       <h2 id="detail-title">Task Context</h2>
       <span class="mono hint" id="detail-subtitle">请选择任务</span>
-      <button id="detail-close-btn" class="btn btn-sm btn-ghost" type="button" aria-label="关闭任务详情">× 关闭</button>
+      <div class="drawer-head-actions">
+        <button id="detail-postmortem-btn" class="btn btn-sm" type="button" title="查看当前任务的协作复盘与瓶颈统计">📊 复盘报告</button>
+        <button id="detail-close-btn" class="btn btn-sm btn-ghost" type="button" aria-label="关闭任务详情">× 关闭</button>
+      </div>
     </div>
     <div id="task-detail" class="task-detail"></div>
   </aside>
