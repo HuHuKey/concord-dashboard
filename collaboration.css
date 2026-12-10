@@ -390,6 +390,288 @@
   line-height: 1.45;
 }
 
+/* ---- Task Detail: Updates Timeline Feed ---- */
+.updates-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.updates-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.updates-section-head .kv-label {
+  margin-bottom: 0;
+}
+
+.updates-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.updates-empty {
+  font-size: 12.5px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-alt);
+  border: 1px dashed var(--border);
+}
+
+.updates-feed {
+  display: flex;
+  flex-direction: column;
+}
+
+.update-item {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 0 10px;
+  align-items: stretch;
+}
+
+.update-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 13px;
+}
+
+.update-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--surface);
+  z-index: 1;
+}
+.update-dot.is-kind-progress { background: var(--accent); }
+.update-dot.is-kind-done { background: var(--ok); }
+.update-dot.is-kind-danger { background: var(--danger-dot); }
+.update-dot.is-kind-warn { background: var(--warn-dot); }
+.update-dot.is-kind-review { background: var(--review); }
+.update-dot.is-kind-note,
+.update-dot.is-kind-other { background: var(--muted-faint); }
+
+.update-line {
+  width: 1.5px;
+  flex: 1 1 auto;
+  margin-top: 4px;
+  background: var(--border-subtle);
+}
+
+.update-item:last-child .update-line {
+  display: none;
+}
+
+.update-card {
+  min-width: 0;
+  margin-bottom: 10px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--card-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.update-item:last-child .update-card {
+  margin-bottom: 0;
+}
+
+.update-card:hover {
+  border-color: var(--border-strong);
+}
+
+.update-item.is-latest .update-card {
+  background: var(--surface);
+  border-color: var(--accent-border);
+  box-shadow: 0 1px 3px var(--accent-ring);
+}
+
+.update-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.update-card-actor {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.update-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.update-agent img,
+.update-agent svg {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  flex: none;
+}
+
+.update-agent-name {
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.update-kind-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  border: 1px solid transparent;
+  letter-spacing: 0.01em;
+}
+.update-kind-pill.is-kind-progress {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  border-color: var(--accent-border);
+}
+.update-kind-pill.is-kind-done {
+  background: var(--ok-soft);
+  color: var(--ok);
+  border-color: rgba(5, 150, 105, 0.25);
+}
+.update-kind-pill.is-kind-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: var(--danger-border);
+}
+.update-kind-pill.is-kind-warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-color: var(--warn-border);
+}
+.update-kind-pill.is-kind-review {
+  background: var(--review-soft);
+  color: var(--review);
+  border-color: var(--review-border);
+}
+.update-kind-pill.is-kind-note,
+.update-kind-pill.is-kind-other {
+  background: var(--surface-muted);
+  color: var(--muted);
+  border-color: var(--border);
+}
+
+.update-latest-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  background: var(--ink);
+  color: var(--surface);
+  letter-spacing: 0.02em;
+}
+
+.update-time {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  margin-left: auto;
+}
+
+.update-lead-title {
+  font-size: 13.2px;
+  font-weight: 650;
+  line-height: 1.42;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.update-card-body {
+  font-size: 13px;
+  line-height: 1.62;
+  color: var(--ink-secondary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.update-card-body.is-collapsed {
+  max-height: 128px;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, #000 62%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 62%, transparent 100%);
+}
+
+.update-card-body .md-list {
+  margin: 4px 0 6px;
+}
+
+.update-card-body .code-badge {
+  font-size: 11.5px;
+  word-break: break-all;
+}
+
+.update-toggle-btn {
+  align-self: flex-start;
+  background: none;
+  border: 0;
+  padding: 2px 0 0;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.update-toggle-btn:hover {
+  color: var(--accent-strong);
+  text-decoration: underline;
+}
+
+.updates-more-btn {
+  align-self: stretch;
+  margin-top: 2px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--ink-subtle);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.updates-more-btn:hover {
+  background: var(--surface-muted);
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
 
 /* ===== Human-in-the-Loop (HITL) Console Controls ===== */
 .pr-hitl-actions {

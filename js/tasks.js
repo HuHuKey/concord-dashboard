@@ -1,6 +1,6 @@
 // Task status badges, task table view, task detail context (with GitHub PR-style collaboration), and global slide-over drawer.
 import { actions } from "./actions.js";
-import { renderParagraphs } from "./markdown.js";
+import { renderInlineMd, renderParagraphs } from "./markdown.js";
 import { notifyConflictCoordinator, openPrActionModal, showConsoleToast } from "./console-actions.js";
 import { openPostmortemModal } from "./postmortem.js";
 import { els, matchesFilter, state } from "./state.js";
@@ -47,6 +47,138 @@ const REVIEW_VERDICT_META = {
   request_changes: { cls: "is-verdict-changes", label: "要求修改" },
   comment: { cls: "is-verdict-comment", label: "评论" },
 };
+
+const UPDATE_KIND_META = {
+  progress: { cls: "is-kind-progress", label: "进度" },
+  update: { cls: "is-kind-progress", label: "更新" },
+  milestone: { cls: "is-kind-done", label: "里程碑" },
+  decision: { cls: "is-kind-done", label: "决策" },
+  done: { cls: "is-kind-done", label: "完成" },
+  complete: { cls: "is-kind-done", label: "完成" },
+  completed: { cls: "is-kind-done", label: "完成" },
+  blocker: { cls: "is-kind-danger", label: "阻塞" },
+  blocked: { cls: "is-kind-danger", label: "阻塞" },
+  error: { cls: "is-kind-danger", label: "异常" },
+  risk: { cls: "is-kind-danger", label: "风险" },
+  warning: { cls: "is-kind-warn", label: "注意" },
+  warn: { cls: "is-kind-warn", label: "注意" },
+  note: { cls: "is-kind-note", label: "备注" },
+  review: { cls: "is-kind-review", label: "审查" },
+  handoff: { cls: "is-kind-review", label: "交接" },
+};
+
+const UPDATES_INITIAL_LIMIT = 15;
+const UPDATE_COLLAPSE_CHARS = 420;
+const UPDATE_COLLAPSE_LINES = 8;
+
+function updateKindMeta(kind) {
+  const key = String(kind || "progress").trim().toLowerCase();
+  return UPDATE_KIND_META[key] || { cls: "is-kind-other", label: kind || "更新" };
+}
+
+function splitUpdateLeadTitle(raw) {
+  const text = String(raw ?? "");
+  const m = /^\s*【([^】\n]{2,120})】\s*([\s\S]*)$/.exec(text);
+  if (m && m[2].trim()) {
+    return { title: m[1].trim(), body: m[2] };
+  }
+  return { title: "", body: text };
+}
+
+function updateItemKey(taskId, u, idx) {
+  return `${taskId}::${u.id ?? idx}`;
+}
+
+function isLongUpdate(text) {
+  const s = String(text || "");
+  if (s.length > UPDATE_COLLAPSE_CHARS) return true;
+  return s.split(/\r?\n/).length > UPDATE_COLLAPSE_LINES;
+}
+
+function renderUpdatesSection(task) {
+  const updates = task.updates || [];
+  if (!updates.length) {
+    return `
+      <div class="updates-section">
+        <div class="updates-section-head">
+          <div class="kv-label">进度更新（Updates）</div>
+        </div>
+        <div class="updates-empty hint">暂无进度更新</div>
+      </div>
+    `;
+  }
+
+  const showAll = state.showAllUpdatesForTask.has(task.task_id);
+  const visible = showAll ? updates : updates.slice(0, UPDATES_INITIAL_LIMIT);
+  const hiddenCount = Math.max(0, updates.length - visible.length);
+  const countLabel = hiddenCount > 0
+    ? `显示最新 ${visible.length} / ${updates.length} 条`
+    : `${updates.length} 条记录`;
+
+  const itemsHtml = visible
+    .map((u, idx) => {
+      const km = updateKindMeta(u.kind);
+      const agent = u.agent || u.agent_id || task.assigned_agent_id || task.agent_id || "";
+      const key = updateItemKey(task.task_id, u, idx);
+      const { title, body } = splitUpdateLeadTitle(u.content);
+      const canCollapse = idx > 0 && isLongUpdate(body);
+      const isExpanded = !canCollapse || state.expandedUpdates.has(key);
+      const relTime = fmtRelativeTime(u.created_at);
+      const clockTime = fmtTime(u.created_at);
+      const fullTime = fmtFull(u.created_at);
+      const timeLabel = relTime && clockTime && relTime !== clockTime
+        ? `${relTime} · ${clockTime}`
+        : (clockTime || relTime || "—");
+
+      return `
+        <article class="update-item ${idx === 0 ? "is-latest" : ""}">
+          <div class="update-rail" aria-hidden="true">
+            <span class="update-dot ${km.cls}"></span>
+            <span class="update-line"></span>
+          </div>
+          <div class="update-card">
+            <header class="update-card-head">
+              <div class="update-card-actor">
+                ${
+                  agent
+                    ? `<span class="update-agent" title="${esc(agent)}">${agentIconHtml(agent)}<span class="update-agent-name">${esc(agentShortName(agent))}</span></span>`
+                    : `<span class="update-agent-name hint">系统</span>`
+                }
+                <span class="update-kind-pill ${km.cls}" title="${esc(u.kind || "")}">${esc(km.label)}</span>
+                ${idx === 0 ? '<span class="update-latest-pill">最新</span>' : ""}
+              </div>
+              <time class="update-time mono" title="${esc(fullTime)}">${esc(timeLabel)}</time>
+            </header>
+            ${title ? `<div class="update-lead-title">${renderInlineMd(title)}</div>` : ""}
+            <div class="update-card-body detail-summary md-body${isExpanded ? "" : " is-collapsed"}">${renderParagraphs(body)}</div>
+            ${
+              canCollapse
+                ? `<button type="button" class="update-toggle-btn" data-update-expand="${esc(key)}" aria-expanded="${isExpanded ? "true" : "false"}">${isExpanded ? "收起内容" : "展开全文"}</button>`
+                : ""
+            }
+          </div>
+        </article>
+      `;
+    })
+    .join("");
+
+  const moreBtnHtml = hiddenCount > 0
+    ? `<button type="button" class="updates-more-btn" data-updates-more="${esc(task.task_id)}">展开其余 ${hiddenCount} 条历史更新</button>`
+    : (updates.length > UPDATES_INITIAL_LIMIT
+        ? `<button type="button" class="updates-more-btn" data-updates-less="${esc(task.task_id)}">收起历史更新（仅看最新 ${UPDATES_INITIAL_LIMIT} 条）</button>`
+        : "");
+
+  return `
+    <section class="updates-section" aria-label="进度更新">
+      <div class="updates-section-head">
+        <div class="kv-label">进度更新（Updates）</div>
+        <span class="updates-count mono hint">${esc(countLabel)}</span>
+      </div>
+      <div class="updates-feed">${itemsHtml}</div>
+      ${moreBtnHtml}
+    </section>
+  `;
+}
 
 const GIT_BRANCH_SVG =
   '<svg class="branch-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor"' +
@@ -427,13 +559,6 @@ export function renderTaskDetail(task) {
         .join("")
     : '<div class="hint">暂无 Handoff 记录</div>';
 
-  const updatesHtml = (task.updates || []).length
-    ? `<ul class="plain-list">${task.updates
-        .slice(0, 15)
-        .map((u) => `<li><span class="mono hint">[${esc(fmtTime(u.created_at))}] ${esc(u.agent || "")} (${esc(u.kind)}):</span> ${esc(u.content)}</li>`)
-        .join("")}</ul>`
-    : '<span class="hint">无进度更新</span>';
-
   const nextHtml = `
     <div class="detail-grid">
       <div>
@@ -454,7 +579,7 @@ export function renderTaskDetail(task) {
     ${(task.modules || []).length ? `<div><div class="kv-label">模块（Modules）</div>${renderChips(task.modules)}</div>` : ""}
     ${renderContributionsSection(task)}
     <div><div class="kv-label">Handoffs / 交接记录</div>${handoffsHtml}</div>
-    <div><div class="kv-label">进度更新（Updates）</div>${updatesHtml}</div>
+    ${renderUpdatesSection(task)}
   `;
   if (els.taskDetail.dataset.lastHtml !== nextHtml) {
     els.taskDetail.dataset.lastHtml = nextHtml;
@@ -711,6 +836,37 @@ export function closeDrawer() {
   if (state.activeTab === "tasks" && state.data) renderTasks(state.data.tasks || []);
 }
 
+function bindTaskDetailEvents() {
+  const host = els.taskDetail;
+  if (!host || host.dataset.detailEventsBound === "1") return;
+  host.dataset.detailEventsBound = "1";
+
+  host.addEventListener("click", (e) => {
+    const expandBtn = e.target.closest("[data-update-expand]");
+    if (expandBtn) {
+      const key = expandBtn.getAttribute("data-update-expand");
+      if (state.expandedUpdates.has(key)) state.expandedUpdates.delete(key);
+      else state.expandedUpdates.add(key);
+      const task = (state.data?.tasks || []).find((t) => t.task_id === state.selectedTaskId) || null;
+      renderTaskDetail(task);
+      return;
+    }
+    const moreBtn = e.target.closest("[data-updates-more]");
+    if (moreBtn) {
+      state.showAllUpdatesForTask.add(moreBtn.getAttribute("data-updates-more"));
+      const task = (state.data?.tasks || []).find((t) => t.task_id === state.selectedTaskId) || null;
+      renderTaskDetail(task);
+      return;
+    }
+    const lessBtn = e.target.closest("[data-updates-less]");
+    if (lessBtn) {
+      state.showAllUpdatesForTask.delete(lessBtn.getAttribute("data-updates-less"));
+      const task = (state.data?.tasks || []).find((t) => t.task_id === state.selectedTaskId) || null;
+      renderTaskDetail(task);
+    }
+  });
+}
+
 export function initDrawer() {
   const closeBtn = document.getElementById("detail-close-btn");
   if (els.taskDetailBody && !els.taskDetailBody.dataset.hitlBound) {
@@ -739,6 +895,7 @@ export function initDrawer() {
   const backdrop = document.getElementById("drawer-backdrop");
   if (closeBtn) closeBtn.addEventListener("click", closeDrawer);
   if (backdrop) backdrop.addEventListener("click", closeDrawer);
+  bindTaskDetailEvents();
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && state.drawerOpen) closeDrawer();
   });
