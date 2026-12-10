@@ -22,6 +22,14 @@ import time
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
+from console_actions import (
+    ConsoleActionError,
+    archive_channel,
+    kick_agent,
+    merge_pr,
+    review_pr,
+    steer_agent,
+)
 from auth import (
     AuthConfig,
     is_loopback_host,
@@ -1551,6 +1559,8 @@ def make_handler(
                 return True
             query_token = (qs.get("token") or [None])[0]
             is_api = parsed.path.startswith("/api/")
+            # Do not accept URL credentials on state-changing action routes.
+            allow_query_token = is_api and not parsed.path.startswith("/api/actions/")
             if not is_api and query_token and effective_auth.verify_token(query_token):
                 clean_target = sanitize_next_path(strip_token_from_path(self.path))
                 self._send_redirect(
@@ -1558,7 +1568,7 @@ def make_handler(
                     set_cookie=effective_auth.build_set_cookie_header(secure=self._is_secure_request()),
                 )
                 return False
-            if self._is_authenticated(query_token=query_token if is_api else None):
+            if self._is_authenticated(query_token=query_token if allow_query_token else None):
                 return True
             if is_api:
                 self._send_json(
@@ -1741,15 +1751,7 @@ def make_handler(
                     content_length = int(self.headers.get("Content-Length", "0"))
                 except ValueError:
                     content_length = 0
-                if content_length < 0 or content_length > 4096:
-                    self.close_connection = True
-                    self._send_json(
-                        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                        {"error": "Request body too large"},
-                        extra_headers={"Connection": "close"},
-                    )
-                    return
-                raw_body = self.rfile.read(content_length).decode("utf-8", errors="replace")
+                raw_body = self.rfile.read(min(max(content_length, 0), 4096)).decode("utf-8", errors="replace")
                 form = parse_qs(raw_body, keep_blank_values=True)
                 token = (form.get("token") or [""])[0].strip()
                 next_target = sanitize_next_path((form.get("next") or ["/"])[0])
@@ -1774,7 +1776,98 @@ def make_handler(
                     ),
                 )
                 return
+            if parsed.path.startswith("/api/actions/"):
+                qs = parse_qs(parsed.query)
+                if not self._require_auth_or_respond(parsed, qs):
+                    return
+                self._handle_console_action(parsed.path, qs)
+                return
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+        def _read_json_body(self, max_bytes: int = 65536) -> dict[str, Any]:
+            try:
+                content_length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                raise ConsoleActionError(400, "无效的 Content-Length")
+            if content_length < 0 or content_length > max_bytes:
+                raise ConsoleActionError(413, "请求体过大")
+            raw = self.rfile.read(content_length) if content_length > 0 else b"{}"
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                raise ConsoleActionError(400, "请求体必须是合法 JSON")
+            if not isinstance(data, dict):
+                raise ConsoleActionError(400, "请求体必须是 JSON 对象")
+            return data
+
+        def _handle_console_action(self, action_path: str, qs: dict[str, list[str]]) -> None:
+            try:
+                body = self._read_json_body()
+                req_workspace = str(body.get("workspace") or "").strip() or (
+                    qs.get("workspace", [None])[0]
+                )
+                _, ws_path = registry.resolve(req_workspace)
+
+                if action_path == "/api/actions/pr/review":
+                    raw_pr = body.get("pr_number")
+                    try:
+                        pr_number = int(raw_pr) if not isinstance(raw_pr, bool) else -1
+                    except (TypeError, ValueError):
+                        pr_number = -1
+                    result = review_pr(
+                        ws_path,
+                        task_id=str(body.get("task_id") or ""),
+                        pr_number=pr_number,
+                        verdict=str(body.get("verdict") or ""),
+                        comment=str(body.get("comment") or ""),
+                        reviewer_alias=str(body.get("reviewer_alias") or "人类控制台"),
+                    )
+                elif action_path == "/api/actions/pr/merge":
+                    raw_pr = body.get("pr_number")
+                    try:
+                        pr_number = int(raw_pr) if not isinstance(raw_pr, bool) else -1
+                    except (TypeError, ValueError):
+                        pr_number = -1
+                    result = merge_pr(
+                        ws_path,
+                        task_id=str(body.get("task_id") or ""),
+                        pr_number=pr_number,
+                        comment=str(body.get("comment") or ""),
+                        reviewer_alias=str(body.get("reviewer_alias") or "人类控制台"),
+                    )
+                elif action_path == "/api/actions/agent/steer":
+                    result = steer_agent(
+                        ws_path,
+                        recipient_agent_id=str(body.get("recipient_agent_id") or ""),
+                        content=str(body.get("content") or ""),
+                        task_id=str(body.get("task_id") or "") or None,
+                        channel_id=str(body.get("channel_id") or "") or None,
+                        expects_reply=body.get("expects_reply") is not False,
+                        sender_alias=str(body.get("sender_alias") or "人类控制台"),
+                    )
+                elif action_path == "/api/actions/channel/archive":
+                    result = archive_channel(
+                        ws_path,
+                        channel_id=str(body.get("channel_id") or ""),
+                        archived=body.get("archived") is not False,
+                    )
+                elif action_path == "/api/actions/agent/kick":
+                    result = kick_agent(
+                        ws_path,
+                        agent_id=str(body.get("agent_id") or ""),
+                        reason=str(body.get("reason") or ""),
+                    )
+                else:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Unknown console action"})
+                    return
+                self._send_json(HTTPStatus.OK, result)
+            except ConsoleActionError as exc:
+                self._send_json(exc.status_code, {"ok": False, "error": exc.message})
+            except Exception as exc:  # pragma: no cover
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"ok": False, "error": str(exc)},
+                )
 
         def _serve_static_dir(
             self,

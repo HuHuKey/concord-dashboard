@@ -1,5 +1,6 @@
 // Agents sidebar (DOM pooling, collapse, tooltips) and Alerts panel.
 import { actions } from "./actions.js";
+import { openConfirmModal, openSteerModal, postConsoleAction, showConsoleToast } from "./console-actions.js";
 import { GROUP_CHEVRON_SVG, els, matchesFilter, readFlag, state, syncUrlParams, writeFlag, writeText } from "./state.js";
 import {
   agentAvatarClass,
@@ -70,6 +71,14 @@ function renderAgentCard(agent, opts = {}) {
             ? `<span class="agent-row3">${
                 channelTags.map((c) => `<span class="agent-channel-tag">#${esc(c)}</span>`).join("")
               }${branch ? `<span class="agent-branch" title="${esc(branch)}">⎇ ${esc(branch)}</span>` : ""}</span>`
+            : ""
+        }
+        ${
+          agent.liveness !== "archived"
+            ? `<span class="agent-quick-actions">
+                 <span role="button" tabindex="0" class="agent-qact is-steer" data-steer-agent="${esc(agent.agent_id)}" data-steer-alias="${esc(alias || shortId)}" title="向该智能体发送 Prompt / Steer 纠偏指令">纠偏</span>
+                 <span role="button" tabindex="0" class="agent-qact is-kick" data-kick-agent="${esc(agent.agent_id)}" data-kick-alias="${esc(alias || shortId)}" title="踢出并归档该失联/卡住会话">踢出</span>
+               </span>`
             : ""
         }
       </span>
@@ -174,6 +183,19 @@ function syncAgentCard(card, agent, opts = {}) {
       }
     } else if (row3) {
       row3.remove();
+    }
+    let qa = bodyEl.querySelector(".agent-quick-actions");
+    if (agent.liveness !== "archived") {
+      if (!qa) {
+        qa = document.createElement("span");
+        qa.className = "agent-quick-actions";
+        qa.innerHTML =
+          `<span role="button" tabindex="0" class="agent-qact is-steer" data-steer-agent="${esc(agent.agent_id)}" data-steer-alias="${esc(alias || shortId)}" title="向该智能体发送 Prompt / Steer 纠偏指令">纠偏</span>` +
+          `<span role="button" tabindex="0" class="agent-qact is-kick" data-kick-agent="${esc(agent.agent_id)}" data-kick-alias="${esc(alias || shortId)}" title="踢出并归档该失联/卡住会话">踢出</span>`;
+        bodyEl.appendChild(qa);
+      }
+    } else if (qa) {
+      qa.remove();
     }
   }
 }
@@ -297,6 +319,37 @@ function bindAgentListEvents() {
       if (state.data) renderAgents(state.data.agents || []);
       return;
     }
+    const steerBtn = e.target.closest("[data-steer-agent]");
+    if (steerBtn) {
+      e.stopPropagation();
+      const agentId = steerBtn.getAttribute("data-steer-agent") || "";
+      const alias = steerBtn.getAttribute("data-steer-alias") || "";
+      if (agentId) {
+        openSteerModal({ agentId, alias });
+      }
+      return;
+    }
+    const kickBtn = e.target.closest("[data-kick-agent]");
+    if (kickBtn) {
+      e.stopPropagation();
+      const agentId = kickBtn.getAttribute("data-kick-agent") || "";
+      const alias = kickBtn.getAttribute("data-kick-alias") || agentId;
+      if (agentId) {
+        openConfirmModal({
+          title: `踢出并归档会话`,
+          subtitle: `${alias} (${agentId})`,
+          description: "将该智能体标记为已离开并归档，同时断开其唤醒端点。历史消息与任务记录会完整保留。",
+          confirmLabel: "确认踢出",
+          danger: true,
+          onConfirm: async () => {
+            await postConsoleAction("/api/actions/agent/kick", { agent_id: agentId });
+            if (state.selectedAgent === agentId) state.selectedAgent = null;
+            showConsoleToast(`已踢出并归档会话 ${alias}`);
+          },
+        });
+      }
+      return;
+    }
     const card = e.target.closest(".agent-card");
     if (!card) return;
     const id = card.getAttribute("data-agent");
@@ -316,6 +369,33 @@ export function renderChannels(channels) {
       if (archToggle) {
         state.showArchivedChannels = !state.showArchivedChannels;
         renderChannels(state.data?.channels || []);
+        return;
+      }
+      const archBtn = e.target.closest("[data-archive-channel]");
+      if (archBtn) {
+        const cid = archBtn.getAttribute("data-archive-channel") || "";
+        const wantArchive = archBtn.getAttribute("data-archive-want") !== "0";
+        if (!cid) return;
+        openConfirmModal({
+          title: wantArchive ? `归档频道 #${cid}` : `恢复频道 #${cid}`,
+          description: wantArchive
+            ? "归档后该频道将折叠至「归档频道」，所有历史消息、任务与 PR 记录仍可随时查看。"
+            : "恢复后该频道将重新显示在活跃频道列表中。",
+          confirmLabel: wantArchive ? "确认归档" : "确认恢复",
+          danger: wantArchive,
+          onConfirm: async () => {
+            await postConsoleAction("/api/actions/channel/archive", {
+              channel_id: cid,
+              archived: wantArchive,
+            });
+            if (wantArchive && state.selectedChannel === cid) {
+              state.selectedChannel = "all";
+              writeText("concord.channel", "all");
+              syncUrlParams(state.selectedWorkspace, "all");
+            }
+            showConsoleToast(wantArchive ? `已归档频道 #${cid}` : `已恢复频道 #${cid}`);
+          },
+        });
         return;
       }
       const btn = e.target.closest("[data-channel-id]");
@@ -354,6 +434,16 @@ export function renderChannels(channels) {
       </button>`;
     }),
   ];
+
+  const currentChannelObj = allList.find((c) => c.channel_id === state.selectedChannel);
+  if (currentChannelObj && currentChannelObj.channel_id !== "general") {
+    const isArch = currentChannelObj.status === "archived";
+    pills.push(
+      `<button type="button" class="channel-pill channel-action-pill${isArch ? "" : " is-danger"}" data-archive-channel="${esc(currentChannelObj.channel_id)}" data-archive-want="${isArch ? "0" : "1"}" title="${isArch ? "恢复该已归档频道" : "一键归档当前频道"}">
+        <span>${isArch ? "恢复 #" : "归档 #"}${esc(currentChannelObj.channel_id)}</span>
+      </button>`,
+    );
+  }
 
   if (archivedChannels.length > 0) {
     pills.push(
