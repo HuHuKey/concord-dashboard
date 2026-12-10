@@ -114,6 +114,8 @@ export const state = {
   taskStatusFilter: "all",
   drawerOpen: false,
   expandedOverlaps: new Set(),
+  expandedUpdates: new Set(),
+  showAllUpdatesForTask: new Set(),
 };
 
 export const els = {
