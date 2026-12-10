@@ -8,6 +8,7 @@ changes immediately.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -259,7 +260,7 @@ def review_pr(
             _record_event(
                 conn,
                 tool="dashboard_pr_review",
-                status="ok",
+                status="success",
                 task_id=clean_task_id,
                 channel_id=channel_id,
                 project=project,
@@ -382,7 +383,7 @@ def merge_pr(
             _record_event(
                 conn,
                 tool="dashboard_pr_merge",
-                status="ok",
+                status="success",
                 task_id=clean_task_id,
                 channel_id=channel_id,
                 project=project,
@@ -515,7 +516,7 @@ def steer_agent(
             _record_event(
                 conn,
                 tool="dashboard_steer",
-                status="ok",
+                status="success",
                 task_id=resolved_task_id,
                 channel_id=resolved_channel,
                 detail=json.dumps(
@@ -553,6 +554,8 @@ def archive_channel(
     clean_channel = str(channel_id or "").strip()
     if not clean_channel or clean_channel == "all":
         raise ConsoleActionError(400, "缺少有效的 channel_id")
+    if not re.fullmatch(r"[\w][\w.-]{0,63}", clean_channel):
+        raise ConsoleActionError(400, "channel_id 只能包含字母、数字、下划线、点或连字符（最长 64 字符）")
     if archived and clean_channel == "general":
         raise ConsoleActionError(400, "默认频道 #general 不允许归档")
 
@@ -599,7 +602,7 @@ def archive_channel(
             _record_event(
                 conn,
                 tool="dashboard_channel_archive",
-                status="ok",
+                status="success",
                 channel_id=clean_channel,
                 detail=json.dumps(
                     {"channel_id": clean_channel, "status": target_status},
@@ -673,7 +676,7 @@ def kick_agent(
             _record_event(
                 conn,
                 tool="dashboard_agent_kick",
-                status="ok",
+                status="success",
                 channel_id=channel_id,
                 detail=json.dumps(
                     {

@@ -314,6 +314,15 @@ class ConsoleActionsHttpTest(unittest.TestCase):
         self.assertEqual(status, 401)
         self.assertTrue(body.get("auth_required"))
 
+    def test_query_token_does_not_authorize_write_actions(self) -> None:
+        status, body = self._post(
+            f"/api/actions/pr/merge?token={self.token}",
+            {"task_id": "FEAT-01", "pr_number": 1},
+            auth=False,
+        )
+        self.assertEqual(status, 401)
+        self.assertTrue(body.get("auth_required"))
+
     def test_pr_request_changes_approve_and_merge_lifecycle(self) -> None:
         # 1. request_changes without comment -> 400
         status, body = self._post(
@@ -352,6 +361,13 @@ class ConsoleActionsHttpTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body["status"], "merged")
         self.assertEqual(body["merge_commit_version"], 3)
+        event_conn = sqlite3.connect(str(self.db_path))
+        merge_event = event_conn.execute(
+            "SELECT status FROM events WHERE tool = 'dashboard_pr_merge' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        event_conn.close()
+        self.assertIsNotNone(merge_event)
+        self.assertEqual(merge_event[0], "success")
 
         # 5. duplicate merge -> 409
         status, _ = self._post(
@@ -400,6 +416,13 @@ class ConsoleActionsHttpTest(unittest.TestCase):
         self.assertEqual(ev["event"], "sent")
 
     def test_archive_and_restore_channel_and_guard_general(self) -> None:
+        # Reject malformed identifiers instead of inserting unusable channel keys.
+        status, _ = self._post(
+            "/api/actions/channel/archive",
+            {"channel_id": "bad/channel", "archived": True},
+        )
+        self.assertEqual(status, 400)
+
         # Cannot archive #general
         status, _ = self._post(
             "/api/actions/channel/archive",
