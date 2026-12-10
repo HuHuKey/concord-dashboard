@@ -66,6 +66,7 @@ class AuthPolicyTests(unittest.TestCase):
         self.assertEqual(sanitize_next_path("/"), "/")
         self.assertEqual(sanitize_next_path("/?channel=dev"), "/?channel=dev")
         self.assertEqual(sanitize_next_path("//evil.example/phish"), "/")
+        self.assertEqual(sanitize_next_path(r"/\evil.example/phish"), "/")
         self.assertEqual(sanitize_next_path("https://evil.example/phish"), "/")
         self.assertEqual(sanitize_next_path("javascript:alert(1)"), "/")
 
@@ -174,7 +175,7 @@ class AuthHttpIntegrationTests(unittest.TestCase):
             "POST",
             "/login",
             headers={"Content-Type": "application/x-www-form-urlencoded"},
-            body=urlencode({"token": self.token, "next": "//evil.example/steal"}).encode("utf-8"),
+            body=urlencode({"token": self.token, "next": r"/\evil.example/phish"}).encode("utf-8"),
         )
         self.assertEqual(ok_status, 302)
         self.assertEqual(ok_headers.get("location"), "/")

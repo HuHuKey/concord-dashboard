@@ -156,7 +156,7 @@ def sanitize_next_path(raw_next: str | None) -> str:
     if not raw_next:
         return "/"
     candidate = raw_next.strip()
-    if not candidate.startswith("/") or candidate.startswith("//"):
+    if "\\" in candidate or not candidate.startswith("/") or candidate.startswith("//"):
         return "/"
     parsed = urlsplit(candidate)
     if parsed.scheme or parsed.netloc:
