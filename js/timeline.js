@@ -15,8 +15,15 @@ import {
 
 function classifyEvent(ev) {
   const tool = ev.tool || "";
-  if (tool.includes("claim") || tool.includes("start")) return "claim";
-  if (tool.includes("handoff") || tool.includes("review")) return "handoff";
+  if (tool.includes("claim") || tool.includes("start") || tool === "join_task") return "claim";
+  if (
+    tool.includes("handoff") ||
+    tool.includes("review") ||
+    tool === "merge_contribution" ||
+    tool === "propose_contribution"
+  ) {
+    return "handoff";
+  }
   return "update";
 }
 
@@ -32,6 +39,13 @@ function toolLabel(tool) {
     create_task: "创建任务",
     reopen_task: "重新打开任务",
     release_work: "释放认领范围",
+    join_task: "加入任务协作",
+    leave_task: "退出任务协作",
+    propose_contribution: "提交 PR 提案",
+    update_contribution: "推送 PR 修订",
+    review_contribution: "提交 PR 评审",
+    merge_contribution: "合并 PR 到主任务",
+    close_contribution: "关闭 PR 提案",
   };
   return map[tool] || tool;
 }
