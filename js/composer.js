@@ -14,6 +14,8 @@ import {
   compileComposerSession,
   buildCliCommand,
   buildBatchMarkdown,
+  buildLaunchScript,
+  sanitizeShellSlug,
   parseListInput,
 } from "./template-engine.js";
 
@@ -423,6 +425,13 @@ function renderRightPreviewHtml(composed) {
         <button type="button" class="btn btn-sm" id="c-copy-all-btn" title="复制所有工位提示词 Markdown 合集">
           ${COPY_SVG}
           <span>复制全部 (${composed.slots.length})</span>
+        </button>
+        <button type="button" class="btn btn-sm" id="c-copy-launch-btn" title="复制一键 tmux + git worktree 启动脚本（launch.sh）">
+          ${COPY_SVG}
+          <span>tmux 脚本</span>
+        </button>
+        <button type="button" class="btn btn-sm" id="c-download-launch-btn" title="下载可执行的一键 tmux + git worktree 启动脚本（launch.sh）">
+          <span class="mono">launch.sh</span>
         </button>
         <button type="button" class="btn btn-sm" id="c-copy-cli-btn" title="复制等价的 concord compose render CLI 命令">
           <span class="mono">CLI</span>
@@ -977,6 +986,21 @@ function openAcpPopover(triggerEl, slotKey) {
   });
 }
 
+function downloadLaunchScript(composed) {
+  const script = buildLaunchScript(composed);
+  const blob = new Blob([script], { type: "text/x-shellscript;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  const prefix = sanitizeShellSlug(composed.topic.task_prefix || composed.topic.id, "concord");
+  const formation = sanitizeShellSlug(composed.formationId, "team");
+  a.href = url;
+  a.download = `${prefix}-${formation}-launch.sh`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 function downloadManifestJson(composed) {
   const payload = JSON.stringify(
     {
@@ -1134,6 +1158,25 @@ export function initComposer() {
       } else {
         showCopyToast("复制失败，请使用导出 JSON", true);
       }
+      return;
+    }
+
+    if (e.target.closest("#c-copy-launch-btn") && lastComposed) {
+      const btn = e.target.closest("#c-copy-launch-btn");
+      const script = buildLaunchScript(lastComposed);
+      const ok = await copyTextToClipboard(script);
+      if (ok) {
+        flashButtonCopied(btn, "已复制脚本");
+        showCopyToast("已复制一键 tmux + git worktree 启动脚本，可在仓库根目录执行");
+      } else {
+        showCopyToast("复制失败，请点击 launch.sh 直接下载脚本", true);
+      }
+      return;
+    }
+
+    if (e.target.closest("#c-download-launch-btn") && lastComposed) {
+      downloadLaunchScript(lastComposed);
+      showCopyToast("已下载一键启动脚本 launch.sh（执行 bash <file>.sh 即可拉起编队）");
       return;
     }
 
