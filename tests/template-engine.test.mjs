@@ -16,6 +16,7 @@ import {
   buildBatchMarkdown,
   buildLaunchScript,
   buildSlotAcpCommand,
+  sanitizeShellSlug,
 } from "../js/template-engine.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -134,11 +135,41 @@ test("enforces unique Chinese alias, read_only empty expected_files, and write_s
 
 test("buildLaunchScript generates bash-syntax-valid tmux + git worktree script with isolated writable slots", () => {
   const draft = createDraftFromPreset(catalog, { recipeId: "dual-review-workers-demo" });
-  draft.topic.title = `Quoted $HOME \`cmd\` 'single' "double" 编队`;
+  draft.topic.title = `Quoted $HOME \`cmd\` 'single' "double" 编队\n$(touch /tmp/concord-launch-header-pwn)`;
   const composed = compileComposerSession(catalog, draft);
   assert.equal(composed.ok, true);
+  const coordinatorIndex = composed.slots.findIndex((slot) => slot.isCoordinator);
+  assert.ok(coordinatorIndex >= 0);
+  const coordinatorSlot = composed.slots[coordinatorIndex];
+  assert.ok(coordinatorSlot);
+  const coordinatorComposed = {
+    ...composed,
+    slots: composed.slots.map((slot, index) =>
+      index === coordinatorIndex ? { ...slot, accessMode: "write_scoped" } : slot,
+    ),
+  };
+  const coordinatorScript = buildLaunchScript(coordinatorComposed, { sessionName: "sprint-01" });
+  const coordinatorBranch = `concord/sprint-01/${sanitizeShellSlug(coordinatorSlot.slot)}`;
+  assert.equal(coordinatorScript.includes(coordinatorBranch), false);
 
-  const script = buildLaunchScript(composed, {
+  const writableIndex = composed.slots.findIndex(
+    (slot) => slot.accessMode !== "read_only" && !slot.isCoordinator,
+  );
+  assert.ok(writableIndex >= 0);
+  const hostileComposed = {
+    ...composed,
+    slots: composed.slots.map((slot, index) =>
+      index === writableIndex
+        ? {
+            ...slot,
+            alias: `agent\n__CONCORD_RUN__\n`,
+            worktree: "$(touch /tmp/concord-launch-worktree-pwn)",
+          }
+        : slot,
+    ),
+  };
+
+  const script = buildLaunchScript(hostileComposed, {
     channelId: "alpha-sprint",
     sessionName: "sprint-01",
     layout: "windows",
@@ -150,7 +181,33 @@ test("buildLaunchScript generates bash-syntax-valid tmux + git worktree script w
   assert.ok(script.includes("ensure_worktree"));
   assert.ok(script.includes('tmux new-session -d -s "$SESSION_NAME"'));
   assert.ok(script.includes('tmux new-window -t "$SESSION_NAME"'));
-  assert.ok(script.includes(`Quoted $HOME \`cmd\` 'single' "double" 编队`));
+  assert.ok(
+    script.includes(`# Topic: Quoted $HOME \`cmd\` 'single' "double" 编队 $(touch /tmp/concord-launch-header-pwn)`),
+  );
+  const headerLines = script.split('\n').slice(0, 10);
+  const topicIndex = headerLines.findIndex((line) => line.startsWith('# Topic:'));
+  assert.ok(topicIndex >= 0);
+  assert.match(headerLines[topicIndex + 1], /^# Channel:/u);
+  assert.ok(script.includes("WORKDIR='$(touch /tmp/concord-launch-worktree-pwn)'"));
+  assert.ok(script.includes("<<'__CONCORD_RUN___1'"));
+
+  const runnerBodies = [];
+  const scriptLines = script.split('\n');
+  for (let index = 0; index < scriptLines.length; index += 1) {
+    const match = scriptLines[index].match(/^  cat > "\$PROMPTS_DIR\/run-[^"]+\.sh" <<'([^']+)'$/u);
+    if (!match) continue;
+    const delimiter = match[1];
+    let end = index + 1;
+    while (end < scriptLines.length && scriptLines[end] !== delimiter) end += 1;
+    assert.equal(scriptLines[end], delimiter);
+    runnerBodies.push(scriptLines.slice(index + 1, end).join('\n'));
+    index = end;
+  }
+  assert.equal(runnerBodies.length, composed.slots.length);
+  for (const runnerBody of runnerBodies) {
+    const runnerSyntax = spawnSync('bash', ['-n'], { input: runnerBody, encoding: 'utf8' });
+    assert.equal(runnerSyntax.status, 0, runnerSyntax.stderr);
+  }
 
   // Verify generated script passes bash -n syntax validation
   const syntaxCheck = spawnSync("bash", ["-n"], { input: script, encoding: "utf8" });

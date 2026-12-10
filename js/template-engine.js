@@ -800,6 +800,22 @@ function uniqueHeredocDelimiter(slotSlug, content) {
   return delimiter;
 }
 
+function uniqueRunnerDelimiter(content) {
+  const base = "__CONCORD_RUN__";
+  let delimiter = base;
+  let counter = 1;
+  while (content.includes(delimiter)) {
+    delimiter = `${base}_${counter}`;
+    counter += 1;
+  }
+  return delimiter;
+}
+
+/** Collapse line breaks so a title/name can never escape a `#` comment line. */
+function singleLine(value) {
+  return String(value ?? "").replace(/[\r\n]+/gu, " ");
+}
+
 export function buildSlotAcpCommand(acpId) {
   switch (acpId) {
     case "claude-code":
@@ -843,13 +859,15 @@ export function buildLaunchScript(composed, options = {}) {
     const safeSlot = sanitizeShellSlug(item.slot, `slot-${idx + 1}`);
     const num = String(idx + 1).padStart(2, "0");
     const promptFileName = `${num}-${safeSlot}.md`;
-    const needsWorktree = worktreesEnabled && item.accessMode !== "read_only";
+    const needsWorktree = worktreesEnabled && item.accessMode !== "read_only" && !item.isCoordinator;
     const branchName = needsWorktree
       ? item.branch || `concord/${sessionName}/${safeSlot}`
       : null;
-    const workdirExpr = needsWorktree
-      ? item.worktree || `$REPO_ROOT/${worktreeRoot}/${safeSlot}`
-      : "$REPO_ROOT";
+    const workdirExpr = !needsWorktree
+      ? '"$REPO_ROOT"'
+      : item.worktree
+        ? strictSingleQuote(item.worktree)
+        : `"$REPO_ROOT/${worktreeRoot}/${safeSlot}"`;
     return {
       ...item,
       safeSlot,
@@ -866,8 +884,8 @@ export function buildLaunchScript(composed, options = {}) {
     "set -euo pipefail",
     "",
     "# Concord One-Click Multi-Agent Launcher",
-    `# Formation: ${composed.formationName} (${composed.formationId})`,
-    `# Topic: ${composed.topic.title}`,
+    `# Formation: ${singleLine(composed.formationName)} (${singleLine(composed.formationId)})`,
+    `# Topic: ${singleLine(composed.topic.title)}`,
     `# Channel: ${channelId} | Session: ${sessionName} | Layout: ${layout}`,
     "",
     'command -v tmux >/dev/null 2>&1 || { echo "Error: tmux is required to launch the formation." >&2; exit 1; }',
@@ -911,7 +929,7 @@ export function buildLaunchScript(composed, options = {}) {
     lines.push("");
     for (const slot of worktreeSlots) {
       if (slot.branchName) {
-        lines.push(`ensure_worktree "${slot.workdirExpr}" ${strictSingleQuote(slot.branchName)}`);
+        lines.push(`ensure_worktree ${slot.workdirExpr} ${strictSingleQuote(slot.branchName)}`);
       }
     }
     lines.push("");
@@ -923,32 +941,37 @@ export function buildLaunchScript(composed, options = {}) {
   lines.push("else");
 
   for (const [idx, slot] of slots.entries()) {
-    const runnerScriptPath = `"$PROMPTS_DIR/run-${slot.safeSlot}.sh"`;
-    lines.push(`  cat > ${runnerScriptPath} <<'__CONCORD_RUN__'`);
-    lines.push("#!/usr/bin/env bash");
-    lines.push("set -euo pipefail");
-    lines.push(`export CONCORD_CHANNEL_ID=${strictSingleQuote(channelId)}`);
-    lines.push(`export CONCORD_SLOT=${strictSingleQuote(slot.slot)}`);
-    lines.push(`export CONCORD_ALIAS=${strictSingleQuote(slot.alias)}`);
-    lines.push(`export CONCORD_TASK_ID=${strictSingleQuote(slot.taskId)}`);
-    lines.push(`WORKDIR="${slot.workdirExpr}"`);
-    lines.push(`PROMPT_FILE="$PROMPTS_DIR/${slot.promptFileName}"`);
-    lines.push('cd "$WORKDIR"');
-    lines.push(slot.acpCommand);
-    lines.push("__CONCORD_RUN__");
+    const runnerFileName = `run-${slot.promptFileName.replace(/\.md$/u, ".sh")}`;
+    const runnerScriptPath = `"$PROMPTS_DIR/${runnerFileName}"`;
+    const runnerBody = [
+      "#!/usr/bin/env bash",
+      "set -euo pipefail",
+      `export CONCORD_CHANNEL_ID=${strictSingleQuote(channelId)}`,
+      `export CONCORD_SLOT=${strictSingleQuote(slot.slot)}`,
+      `export CONCORD_ALIAS=${strictSingleQuote(slot.alias)}`,
+      `export CONCORD_TASK_ID=${strictSingleQuote(slot.taskId)}`,
+      `WORKDIR=${slot.workdirExpr}`,
+      `PROMPT_FILE="$PROMPTS_DIR/${slot.promptFileName}"`,
+      'cd "$WORKDIR"',
+      slot.acpCommand,
+    ].join("\n");
+    const runDelim = uniqueRunnerDelimiter(runnerBody);
+    lines.push(`  cat > ${runnerScriptPath} <<'${runDelim}'`);
+    lines.push(runnerBody);
+    lines.push(runDelim);
     lines.push(`  chmod +x ${runnerScriptPath}`);
-    const paneCmd = `"REPO_ROOT=$(printf '%q' "$REPO_ROOT") PROMPTS_DIR=$(printf '%q' "$PROMPTS_DIR") bash $(printf '%q' "$PROMPTS_DIR/run-${slot.safeSlot}.sh")"`;
+    const paneCmd = `"REPO_ROOT=$(printf '%q' "$REPO_ROOT") PROMPTS_DIR=$(printf '%q' "$PROMPTS_DIR") bash $(printf '%q' "$PROMPTS_DIR/${runnerFileName}")"`;
     if (idx === 0) {
       lines.push(
-        `  tmux new-session -d -s "$SESSION_NAME" -n ${strictSingleQuote(slot.safeSlot)} -c "${slot.workdirExpr}" ${paneCmd}`,
+        `  tmux new-session -d -s "$SESSION_NAME" -n ${strictSingleQuote(slot.safeSlot)} -c ${slot.workdirExpr} ${paneCmd}`,
       );
     } else if (layout === "windows") {
       lines.push(
-        `  tmux new-window -t "$SESSION_NAME" -n ${strictSingleQuote(slot.safeSlot)} -c "${slot.workdirExpr}" ${paneCmd}`,
+        `  tmux new-window -t "$SESSION_NAME" -n ${strictSingleQuote(slot.safeSlot)} -c ${slot.workdirExpr} ${paneCmd}`,
       );
     } else {
       lines.push(
-        `  tmux split-window -t "$SESSION_NAME:0" -c "${slot.workdirExpr}" ${paneCmd}`,
+        `  tmux split-window -t "$SESSION_NAME:0" -c ${slot.workdirExpr} ${paneCmd}`,
       );
       lines.push(`  tmux select-layout -t "$SESSION_NAME:0" ${strictSingleQuote(layout)}`);
     }
