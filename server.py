@@ -464,6 +464,56 @@ def load_template_catalog(
     }
 
 
+def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def _summarize_contribution_reviews(
+    contribution: dict[str, Any],
+    reviews: list[dict[str, Any]],
+) -> dict[str, Any]:
+    latest_decision: dict[str, str] = {}
+    commenters: list[str] = []
+    seen_commenters: set[str] = set()
+
+    for review in reviews:
+        reviewer = str(review.get("reviewer_agent_id") or "")
+        verdict = str(review.get("verdict") or "")
+        if not reviewer:
+            continue
+        if verdict == "comment":
+            if reviewer not in seen_commenters:
+                seen_commenters.add(reviewer)
+                commenters.append(reviewer)
+        elif verdict in {"approve", "request_changes"}:
+            latest_decision[reviewer] = verdict
+
+    approved_by = [r for r, v in latest_decision.items() if v == "approve"]
+    changes_requested_by = [r for r, v in latest_decision.items() if v == "request_changes"]
+
+    status = str(contribution.get("status") or "open")
+    blocking_reasons: list[str] = []
+    if status == "merged":
+        blocking_reasons.append("PR is already merged.")
+    elif status == "closed":
+        blocking_reasons.append("PR is closed.")
+    if changes_requested_by:
+        blocking_reasons.append(f"Changes requested by: {', '.join(changes_requested_by)}.")
+
+    return {
+        "approved_by": approved_by,
+        "changes_requested_by": changes_requested_by,
+        "commented_by": commenters,
+        "review_count": len(reviews),
+        "mergeable": status not in {"merged", "closed"} and len(changes_requested_by) == 0,
+        "blocking_reasons": blocking_reasons,
+    }
+
+
 def load_concord_state(
     repo_path: Path,
     *,
@@ -563,6 +613,43 @@ def load_concord_state(
         task_counts_by_agent: dict[str, int] = {}
         task_channel_map: dict[str, str] = {}
         agent_task_channel_map: dict[str, str] = {}
+
+        collaborators_by_task: dict[str, list[dict[str, Any]]] = {}
+        if _table_exists(conn, "task_collaborators"):
+            for row in conn.execute(
+                "SELECT * FROM task_collaborators ORDER BY joined_at ASC, agent_id ASC"
+            ):
+                c = dict(row)
+                collaborators_by_task.setdefault(c["task_id"], []).append(c)
+
+        contribution_reviews_by_id: dict[int, list[dict[str, Any]]] = {}
+        if _table_exists(conn, "task_contribution_reviews"):
+            for row in conn.execute("SELECT * FROM task_contribution_reviews ORDER BY id ASC"):
+                rv = dict(row)
+                contribution_reviews_by_id.setdefault(int(rv["contribution_id"]), []).append(rv)
+
+        contributions_by_task: dict[str, list[dict[str, Any]]] = {}
+        if _table_exists(conn, "task_contributions"):
+            for row in conn.execute(
+                "SELECT * FROM task_contributions ORDER BY pr_number DESC, id DESC"
+            ):
+                pr = dict(row)
+                for field in (
+                    "changed_files",
+                    "modules",
+                    "domains",
+                    "risk_tags",
+                    "tests_run",
+                    "decisions",
+                    "known_risks",
+                    "assumptions",
+                    "next_steps",
+                ):
+                    pr[field] = _parse_json_field(pr.get(field), [])
+                pr_reviews = contribution_reviews_by_id.get(int(pr["id"]), [])
+                pr["reviews"] = pr_reviews
+                pr["review_summary"] = _summarize_contribution_reviews(pr, pr_reviews)
+                contributions_by_task.setdefault(pr["task_id"], []).append(pr)
         for row in conn.execute("SELECT * FROM tasks ORDER BY updated_at DESC"):
             t = dict(row)
             for field in ("expected_files", "modules", "domains", "risk_tags"):
@@ -585,6 +672,12 @@ def load_concord_state(
             t["reviews"] = reviews_by_task.get(tid, [])
             t["updates"] = updates_by_task.get(tid, [])
             t["ownership_events"] = ownership_by_task.get(tid, [])
+            t["collaborators"] = collaborators_by_task.get(tid, [])
+            task_prs = contributions_by_task.get(tid, [])
+            t["contributions"] = task_prs
+            t["open_contributions_count"] = sum(
+                1 for pr in task_prs if pr.get("status") not in {"merged", "closed"}
+            )
             all_tasks.append(t)
             for owner_id in (t.get("agent_id"), t.get("assigned_agent_id")):
                 if owner_id:
@@ -840,6 +933,17 @@ def load_concord_state(
 
     overlaps = _compute_overlaps(tasks)
     failed_messages = [m for m in messages if m.get("status") == "failed"]
+    all_prs = [pr for t in tasks for pr in t.get("contributions", [])]
+    collaboration_summary = {
+        "collaborative_tasks": sum(
+            1 for t in tasks if t.get("collaborators") or t.get("contributions")
+        ),
+        "total_prs": len(all_prs),
+        "open_prs": sum(1 for pr in all_prs if pr.get("status") not in {"merged", "closed"}),
+        "changes_requested_prs": sum(1 for pr in all_prs if pr.get("status") == "changes_requested"),
+        "approved_prs": sum(1 for pr in all_prs if pr.get("status") == "approved"),
+        "merged_prs": sum(1 for pr in all_prs if pr.get("status") == "merged"),
+    }
 
     work_state_meta: dict[str, Any] = {}
     work_state_path = concord_dir / "WORK_STATE.json"
@@ -878,6 +982,7 @@ def load_concord_state(
             "ephemeral": len(ephemeral_agents),
             "archived": len(archived_agents),
         },
+        "collaboration_summary": collaboration_summary,
         "alerts": {
             "overlaps": overlaps,
             "failed_messages": failed_messages,
@@ -1079,6 +1184,18 @@ class StateBroadcaster:
                 "SELECT COUNT(*), COALESCE(SUM(CASE WHEN status='connected' THEN 1 ELSE 0 END), 0), "
                 "COALESCE(MAX(updated_at), '') FROM agent_endpoints"
             ).fetchone()
+            collab_sig: tuple[Any, ...] = ()
+            if _table_exists(conn, "task_contributions"):
+                c1 = conn.execute(
+                    "SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM task_collaborators"
+                ).fetchone() if _table_exists(conn, "task_collaborators") else (0, "")
+                c2 = conn.execute(
+                    "SELECT COUNT(*), COALESCE(MAX(updated_at), ''), COALESCE(SUM(revision), 0) FROM task_contributions"
+                ).fetchone()
+                c3 = conn.execute(
+                    "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM task_contribution_reviews"
+                ).fetchone() if _table_exists(conn, "task_contribution_reviews") else (0, 0)
+                collab_sig = (tuple(c1), tuple(c2), tuple(c3))
             hb_row = conn.execute(
                 "SELECT COALESCE(MAX(heartbeat_at), ''), COALESCE(MAX(last_seen), '') FROM agents"
             ).fetchone()
@@ -1098,6 +1215,7 @@ class StateBroadcaster:
             tuple(ac_sig),
             tuple(tuple(r) for r in a_rows),
             tuple(ep_sig),
+            collab_sig,
             ws_sig,
         )
         hb_sig = tuple(hb_row)
@@ -1456,7 +1574,8 @@ def make_handler(
                 return
             if parsed.path == "/api/templates":
                 try:
-                    catalog = load_template_catalog(repo_path)
+                    _, ws_path = registry.resolve(req_workspace)
+                    catalog = load_template_catalog(ws_path)
                     self._send_json(HTTPStatus.OK, catalog)
                 except Exception as exc:  # pragma: no cover
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
@@ -1467,6 +1586,7 @@ def make_handler(
                 "/index.html": ("index.html", "text/html; charset=utf-8"),
                 "/style.css": ("style.css", "text/css; charset=utf-8"),
                 "/composer.css": ("composer.css", "text/css; charset=utf-8"),
+                "/collaboration.css": ("collaboration.css", "text/css; charset=utf-8"),
                 "/app.js": ("app.js", "application/javascript; charset=utf-8"),
             }
             target = file_map.get(parsed.path)
