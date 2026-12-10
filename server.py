@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import select
 import sqlite3
 import struct
@@ -35,6 +36,11 @@ ICON_CONTENT_TYPES = {
 JS_CONTENT_TYPES = {
     ".js": "application/javascript; charset=utf-8",
     ".mjs": "application/javascript; charset=utf-8",
+}
+
+ASSET_CONTENT_TYPES = {
+    ".json": "application/json; charset=utf-8",
+    ".png": "image/png",
 }
 
 _WATCHED_FILES = {"concord.db", "concord.db-wal", "WORK_STATE.json", "channels.json"}
@@ -191,6 +197,271 @@ def _match_channel(
         task_id=task_id,
     )
     return hits[0] if hits else None
+
+
+def load_concord_state(
+    repo_path: Path,
+    *,
+    channel: str | None = None,
+    include_archived: bool = False,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
+    """Read Concord SQLite database in strict read-only mode with channel & lifecycle views."""
+_FRONTMATTER_RE = re.compile(r"^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$")
+
+
+def _unquote_yaml_scalar(raw: str) -> Any:
+    text = raw.strip()
+    if not text:
+        return ""
+    if (text.startswith("'") and text.endswith("'")) or (text.startswith('"') and text.endswith('"')):
+        inner = text[1:-1]
+        return inner.replace("''", "'") if text.startswith("'") else inner
+    low = text.lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    if low in {"null", "~"}:
+        return None
+    if re.fullmatch(r"-?\d+", text):
+        try:
+            return int(text)
+        except ValueError:
+            pass
+    if text.startswith("[") and text.endswith("]"):
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            inner = text[1:-1].strip()
+            if not inner:
+                return []
+            return [_unquote_yaml_scalar(part) for part in inner.split(",")]
+    if text == "{}":
+        return {}
+    return text
+
+
+def _parse_simple_yaml(raw_yaml: str) -> Any:
+    """Parse YAML via PyYAML when available, falling back to a stdlib indentation parser."""
+    try:
+        import yaml  # type: ignore[import-not-found]
+
+        return yaml.safe_load(raw_yaml)
+    except ImportError:
+        pass
+
+    lines: list[tuple[int, str]] = []
+    for raw_line in raw_yaml.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        lines.append((indent, stripped))
+
+    if not lines:
+        return {}
+
+    def parse_block(idx: int, base_indent: int) -> tuple[Any, int]:
+        if idx >= len(lines):
+            return {}, idx
+        if lines[idx][1].startswith("- ") or lines[idx][1] == "-":
+            items: list[Any] = []
+            while idx < len(lines):
+                ind, content = lines[idx]
+                if ind < base_indent or not (content.startswith("- ") or content == "-"):
+                    break
+                rest = content[1:].strip()
+                idx += 1
+                if not rest:
+                    if idx < len(lines) and lines[idx][0] > ind:
+                        child, idx = parse_block(idx, lines[idx][0])
+                        items.append(child)
+                    else:
+                        items.append(None)
+                elif ":" in rest and not rest.startswith(("'", '"')):
+                    k, v = rest.split(":", 1)
+                    entry: dict[str, Any] = {}
+                    v_str = v.strip()
+                    if v_str:
+                        entry[k.strip()] = _unquote_yaml_scalar(v_str)
+                    if idx < len(lines) and lines[idx][0] > ind:
+                        extra, idx = parse_block(idx, lines[idx][0])
+                        if isinstance(extra, dict):
+                            entry.update(extra)
+                    items.append(entry)
+                else:
+                    items.append(_unquote_yaml_scalar(rest))
+            return items, idx
+
+        mapping: dict[str, Any] = {}
+        while idx < len(lines):
+            ind, content = lines[idx]
+            if ind < base_indent or content.startswith("- ") or content == "-":
+                break
+            if ":" not in content:
+                idx += 1
+                continue
+            key, val_part = content.split(":", 1)
+            key = _unquote_yaml_scalar(key.strip())
+            val_str = val_part.strip()
+            idx += 1
+            if val_str in {"|", ">", "|-", ">-"}:
+                block_lines: list[str] = []
+                child_indent = lines[idx][0] if idx < len(lines) and lines[idx][0] > ind else ind + 2
+                while idx < len(lines) and lines[idx][0] >= child_indent:
+                    block_lines.append(lines[idx][1])
+                    idx += 1
+                sep = "\n" if val_str.startswith("|") else " "
+                mapping[str(key)] = sep.join(block_lines).strip()
+            elif not val_str:
+                if idx < len(lines) and lines[idx][0] > ind:
+                    child, idx = parse_block(idx, lines[idx][0])
+                    mapping[str(key)] = child
+                else:
+                    mapping[str(key)] = {}
+            else:
+                mapping[str(key)] = _unquote_yaml_scalar(val_str)
+        return mapping, idx
+
+    parsed, _ = parse_block(0, lines[0][0])
+    return parsed
+
+
+def _parse_role_markdown(raw_md: str, source: str, file_path: str) -> dict[str, Any]:
+    match = _FRONTMATTER_RE.match(raw_md.lstrip())
+    if not match:
+        raise ValueError(f"Role template {file_path} missing YAML frontmatter")
+    fm = _parse_simple_yaml(match.group(1))
+    body = match.group(2).strip()
+    if not isinstance(fm, dict) or not fm.get("id") or not body:
+        raise ValueError(f"Role template {file_path} missing id or body")
+    out_contract = fm.get("output_contract") if isinstance(fm.get("output_contract"), dict) else {}
+    role_id = str(fm["id"]).strip()
+    default_alias = str(fm.get("default_alias") or fm.get("defaultAlias") or role_id).strip()
+    role: dict[str, Any] = {
+        "id": role_id,
+        "name": str(fm.get("name") or default_alias).strip(),
+        "defaultAlias": default_alias,
+        "accessMode": str(fm.get("access_mode") or fm.get("accessMode") or "read_only").strip(),
+        "capabilities": list(fm.get("capabilities") or []),
+        "mustRecord": list(out_contract.get("must_record") or fm.get("mustRecord") or []),
+        "body": body,
+        "source": source,
+        "filePath": file_path,
+    }
+    if fm.get("summary"):
+        role["summary"] = str(fm["summary"]).strip()
+    hint = out_contract.get("deliverable_hint") or fm.get("deliverableHint")
+    if hint:
+        role["deliverableHint"] = str(hint).strip()
+    return role
+
+
+def _parse_data_file(path: Path) -> Any:
+    raw = path.read_text(encoding="utf-8")
+    if path.suffix.lower() == ".json":
+        return json.loads(raw)
+    return _parse_simple_yaml(raw)
+
+
+def load_template_catalog(
+    repo_path: Path,
+    *,
+    user_templates_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Load built-in multi-agent templates and merge read-only user/workspace overrides."""
+    catalog_file = STATIC_DIR / "assets" / "templates-catalog.json"
+    base: dict[str, Any] = {
+        "roles": [],
+        "formations": [],
+        "topics": [],
+        "runtimes": [],
+        "recipes": [],
+    }
+    if catalog_file.is_file():
+        base = json.loads(catalog_file.read_text(encoding="utf-8"))
+
+    roles_by_id = {r["id"]: dict(r) for r in base.get("roles", []) if isinstance(r, dict) and r.get("id")}
+    formations_by_id = {f["id"]: dict(f) for f in base.get("formations", []) if isinstance(f, dict) and f.get("id")}
+    topics_by_id = {t["id"]: dict(t) for t in base.get("topics", []) if isinstance(t, dict) and t.get("id")}
+    runtimes_by_id = {r["id"]: dict(r) for r in base.get("runtimes", []) if isinstance(r, dict) and r.get("id")}
+    recipes_by_id = {r["id"]: dict(r) for r in base.get("recipes", []) if isinstance(r, dict) and r.get("id")}
+
+    searched_roots: list[dict[str, Any]] = [
+        {"source": "builtin", "path": "assets/templates-catalog.json", "exists": catalog_file.is_file()}
+    ]
+    warnings: list[str] = []
+
+    user_dir = user_templates_dir if user_templates_dir is not None else (Path.home() / ".concord" / "templates")
+    workspace_dir = repo_path / ".concord" / "templates"
+
+    for source_name, root_dir in (("user", user_dir), ("workspace", workspace_dir)):
+        exists = root_dir.is_dir()
+        searched_roots.append({"source": source_name, "path": str(root_dir), "exists": exists})
+        if not exists:
+            continue
+
+        roles_dir = root_dir / "roles"
+        if roles_dir.is_dir():
+            for md_file in sorted(roles_dir.glob("*.md")):
+                try:
+                    role = _parse_role_markdown(md_file.read_text(encoding="utf-8"), source_name, str(md_file))
+                    roles_by_id[role["id"]] = role
+                except Exception as exc:
+                    warnings.append(f"{md_file.name}: {exc}")
+
+        for subdir, target_map in (
+            ("formations", formations_by_id),
+            ("topics", topics_by_id),
+            ("recipes", recipes_by_id),
+        ):
+            folder = root_dir / subdir
+            if not folder.is_dir():
+                continue
+            for item_file in sorted(folder.iterdir()):
+                if not item_file.is_file() or item_file.suffix.lower() not in {".yaml", ".yml", ".json"}:
+                    continue
+                try:
+                    parsed = _parse_data_file(item_file)
+                    if isinstance(parsed, dict) and parsed.get("id"):
+                        entry = dict(parsed)
+                        entry["source"] = source_name
+                        entry["filePath"] = str(item_file)
+                        target_map[str(entry["id"])] = entry
+                except Exception as exc:
+                    warnings.append(f"{item_file.name}: {exc}")
+
+        runtimes_dir = root_dir / "runtimes"
+        if runtimes_dir.is_dir():
+            for rt_file in sorted(runtimes_dir.iterdir()):
+                if not rt_file.is_file() or rt_file.suffix.lower() not in {".yaml", ".yml", ".json"}:
+                    continue
+                try:
+                    parsed = _parse_data_file(rt_file)
+                    rt_list = parsed.get("runtimes") if isinstance(parsed, dict) else None
+                    if isinstance(rt_list, list):
+                        for rt in rt_list:
+                            if isinstance(rt, dict) and rt.get("id"):
+                                entry = dict(rt)
+                                entry["source"] = source_name
+                                entry["filePath"] = str(rt_file)
+                                runtimes_by_id[str(entry["id"])] = entry
+                except Exception as exc:
+                    warnings.append(f"{rt_file.name}: {exc}")
+
+    return {
+        "schemaVersion": base.get("schemaVersion", 1),
+        "repo": str(repo_path),
+        "repo_name": repo_path.name,
+        "searchedRoots": searched_roots,
+        "warnings": warnings,
+        "roles": list(roles_by_id.values()),
+        "formations": list(formations_by_id.values()),
+        "topics": list(topics_by_id.values()),
+        "runtimes": list(runtimes_by_id.values()),
+        "recipes": list(recipes_by_id.values()),
+    }
 
 
 def load_concord_state(
@@ -1183,11 +1454,19 @@ def make_handler(
                 except Exception as exc:  # pragma: no cover
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
                 return
+            if parsed.path == "/api/templates":
+                try:
+                    catalog = load_template_catalog(repo_path)
+                    self._send_json(HTTPStatus.OK, catalog)
+                except Exception as exc:  # pragma: no cover
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+                return
 
             file_map = {
                 "/": ("index.html", "text/html; charset=utf-8"),
                 "/index.html": ("index.html", "text/html; charset=utf-8"),
                 "/style.css": ("style.css", "text/css; charset=utf-8"),
+                "/composer.css": ("composer.css", "text/css; charset=utf-8"),
                 "/app.js": ("app.js", "application/javascript; charset=utf-8"),
             }
             target = file_map.get(parsed.path)
@@ -1216,6 +1495,17 @@ def make_handler(
                     prefix="/js/",
                     subdir="js",
                     allowed_types=JS_CONTENT_TYPES,
+                    cache_control="no-store",
+                    require_allowed_ext=True,
+                )
+                return
+
+            if parsed.path.startswith("/assets/"):
+                self._serve_static_dir(
+                    parsed.path,
+                    prefix="/assets/",
+                    subdir="assets",
+                    allowed_types=ASSET_CONTENT_TYPES,
                     cache_control="no-store",
                     require_allowed_ext=True,
                 )

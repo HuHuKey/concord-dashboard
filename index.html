@@ -19,6 +19,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/composer.css">
 </head>
 <body>
   <header class="topbar">
@@ -95,6 +96,15 @@
     </div>
     <div class="topbar-right">
       <button id="clear-agent-btn" class="clear-pill hidden" type="button">清除筛选</button>
+      <button id="open-composer-btn" class="btn btn-sm composer-jump-btn" type="button" title="打开多智能体模板编排工作台">
+        <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2" y="2" width="5" height="5" rx="1.2"></rect>
+          <rect x="9" y="2" width="5" height="5" rx="1.2"></rect>
+          <rect x="2" y="9" width="5" height="5" rx="1.2"></rect>
+          <path d="M11.5 9.5v4M9.5 11.5h4"></path>
+        </svg>
+        <span>模板编排</span>
+      </button>
       <div class="theme-seg" id="theme-seg" role="group" aria-label="日夜间模式">
         <button type="button" class="theme-btn" data-theme-pref="system" title="跟随系统" aria-label="跟随系统" aria-pressed="false">
           <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -229,6 +239,9 @@
         <button class="tab" data-tab="tasks" role="tab" aria-selected="false" type="button">
           任务与交接 <span class="tab-count mono" id="tab-tasks-count">0</span>
         </button>
+        <button class="tab" data-tab="composer" role="tab" aria-selected="false" type="button">
+          模板编排 <span class="tab-count mono" id="tab-composer-count">8</span>
+        </button>
       </nav>
 
       <div id="view-interactions" class="tab-panel active">
@@ -345,6 +358,10 @@
           </div>
           <div id="tasks-table-wrap" class="table-wrap"></div>
         </div>
+      </div>
+
+      <div id="view-composer" class="tab-panel">
+        <div id="composer-root" class="composer-root"></div>
       </div>
     </section>
   </main>

@@ -1,5 +1,6 @@
 // Concord Dashboard entry point: wires modules, KPI strip, tabs, shortcuts, and lifecycle.
 import { registerActions } from "./js/actions.js";
+import { closeActivePopover, initComposer, loadComposerCatalog, renderComposer } from "./js/composer.js";
 import { initGraphCanvas, initGraphCollapse, initGraphControls, initGraphSummary } from "./js/graph.js";
 import { clearMarkdownCache, initThreadSort, renderMessages, syncMessagesScroll } from "./js/messages.js";
 import { initAlertsCollapse, initSidebar, refreshTooltipAfterRender, renderAgents, renderAlerts, renderChannels } from "./js/sidebar.js";
@@ -42,6 +43,7 @@ function renderActiveTab(d) {
 }
 
 function switchTab(name) {
+  closeActivePopover();
   state.activeTab = name;
   if (name !== "tasks" && state.drawerOpen) closeDrawer();
   document.querySelectorAll(".tab").forEach((t) => {
@@ -52,10 +54,16 @@ function switchTab(name) {
   document.querySelectorAll(".tab-panel").forEach((panel) => {
     panel.classList.toggle("active", panel.id === `view-${name}`);
   });
+  const jumpBtn = document.getElementById("open-composer-btn");
+  if (jumpBtn) jumpBtn.classList.toggle("is-active", name === "composer");
   if (state.data && dirtyTabs.has(name)) {
     renderActiveTab(state.data);
-  } else if (name === "interactions") {
+  }
+  if (name === "interactions") {
     requestAnimationFrame(() => syncMessagesScroll());
+  } else if (name === "composer") {
+    loadComposerCatalog();
+    renderComposer();
   }
 }
 
@@ -317,6 +325,11 @@ function initGlobalEvents() {
     tab.addEventListener("click", () => switchTab(tab.getAttribute("data-tab")));
   });
 
+  const openComposerBtn = document.getElementById("open-composer-btn");
+  if (openComposerBtn) {
+    openComposerBtn.addEventListener("click", () => switchTab("composer"));
+  }
+
   document.querySelectorAll("#activity-filters .pill").forEach((pill) => {
     pill.addEventListener("click", () => {
       state.activityKind = pill.getAttribute("data-kind");
@@ -438,8 +451,13 @@ initGraphSummary();
 initThreadSort();
 initTimelineControls();
 initDrawer();
+initComposer();
 initSearchShortcut();
 initGlobalEvents();
+
+if (window.location.hash === "#composer" || new URLSearchParams(window.location.search).get("tab") === "composer") {
+  switchTab("composer");
+}
 
 fetchWorkspaces().finally(() => {
   fetchState();
