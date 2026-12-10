@@ -303,7 +303,116 @@ class MergeGateHeatmapPostmortemTest(unittest.TestCase):
     def test_evaluate_pr_test_gate_variants(self) -> None:
         self.assertEqual(evaluate_pr_test_gate([])["status"], "missing")
         self.assertEqual(evaluate_pr_test_gate(["pytest: 10 passed, 0 failed"])["status"], "passed")
+        self.assertEqual(evaluate_pr_test_gate(["Ran 20 tests: 0 errors, 0 failed"])["status"], "passed")
+        self.assertEqual(
+            evaluate_pr_test_gate(["vitest run test/error-handling.test.ts: 12 passed, failed=0"])["status"],
+            "passed",
+        )
+        self.assertEqual(
+            evaluate_pr_test_gate(["pytest tests/error/test_timeout.py -> 1 failed, 5 passed"])["status"],
+            "failed",
+        )
         self.assertEqual(evaluate_pr_test_gate(["vitest: 8 passed, 1 failed"])["status"], "failed")
+
+    def test_file_heatmap_does_not_false_positive_on_single_task_single_pr(self) -> None:
+        from server import _compute_file_heatmap
+
+        hm = _compute_file_heatmap(
+            [
+                {
+                    "task_id": "SOLO-1",
+                    "title": "Single task",
+                    "status": "in_progress",
+                    "agent_id": "codex:lead",
+                    "assigned_agent_id": "codex:lead",
+                    "expected_files": ["src/solo.py"],
+                    "contributions": [
+                        {
+                            "pr_number": 1,
+                            "title": "Solo PR",
+                            "author_agent_id": "claude:worker",
+                            "status": "open",
+                            "changed_files": ["src/solo.py"],
+                        }
+                    ],
+                }
+            ]
+        )
+        self.assertEqual(hm["conflict_count"], 0)
+        self.assertEqual(hm["files"][0]["severity"], "normal")
+
+    def test_merge_gate_blocks_unresolved_request_changes_even_when_pr_reopened(self) -> None:
+        conn = sqlite3.connect(str(self.db_path))
+        conn.execute(
+            """
+            INSERT INTO task_contributions (
+                id, task_id, pr_number, author_agent_id, title, what_changed,
+                changed_files, tests_run, decisions, base_version, status, revision,
+                created_at, updated_at
+            ) VALUES (
+                99, 'QUANT-1', 9, 'claude:worker', 'Reopened PR | pipe', 'fix',
+                '["src/reopen.py"]', '["pytest: 5 passed, 0 failed"]', '[]', 1, 'open', 2,
+                '2026-04-01T00:00:00+00:00', '2026-04-01T00:10:00+00:00'
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO task_contribution_reviews (
+                contribution_id, task_id, pr_number, reviewer_agent_id,
+                verdict, comment, revision, created_at
+            ) VALUES (
+                99, 'QUANT-1', 9, 'gemini:reviewer',
+                'request_changes', 'Needs null check', 1, '2026-04-01T00:05:00+00:00'
+            )
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        status, body = self._post(
+            "/api/actions/pr/merge",
+            {"task_id": "QUANT-1", "pr_number": 9, "comment": "try merge"},
+        )
+        self.assertEqual(status, 409)
+        self.assertTrue(body.get("gate_blocked"))
+        self.assertTrue(any("Request Changes" in r for r in body.get("blocking_reasons", [])))
+
+    def test_postmortem_channel_filter_scopes_events_and_escapes_markdown_pipes(self) -> None:
+        from postmortem import build_postmortem_report, render_postmortem_markdown
+
+        conn = sqlite3.connect(str(self.db_path))
+        conn.execute(
+            """
+            INSERT INTO events (task_id, tool, status, detail, created_at)
+            VALUES ('OTHER-CH-TASK', 'start_work', 'success', 'other channel', '2026-04-01T00:00:00+00:00')
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        report = build_postmortem_report(self.db_path.parent.parent, channel="nonexistent-channel")
+        self.assertEqual(report["overview"]["total_tasks"], 0)
+        self.assertEqual(report["overview"]["total_events"], 0)
+
+        md = render_postmortem_markdown(
+            {
+                **report,
+                "pr_lifecycle": [
+                    {
+                        "task_id": "T-1",
+                        "pr_number": 1,
+                        "title": "Fix A | B\nNext",
+                        "author_alias": "worker",
+                        "status": "merged",
+                        "revision": 1,
+                        "rework_rounds": 0,
+                        "changed_files": ["a.py"],
+                    }
+                ],
+            }
+        )
+        self.assertIn("Fix A \\| B Next", md)
 
     def test_merge_gate_blocks_missing_tests_and_allows_force_override(self) -> None:
         # Blocked by default when tests_run is empty

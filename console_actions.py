@@ -31,8 +31,15 @@ class ConsoleActionError(Exception):
         self.extra = extra or {}
 
 
-_FAIL_TOKEN_RE = re.compile(r"\b(fail(?:ed|ure)?|error|err|broken|panic|timed?\s*out)\b|失败|报错|未通过", re.IGNORECASE)
-_ZERO_FAIL_RE = re.compile(r"\b0\s+(?:failed|failures|errors?)\b|0\s*(?:个)?失败", re.IGNORECASE)
+_FAIL_TOKEN_RE = re.compile(r"\b(fail(?:ed|ure)?|error|errored|err|broken|crashed|panic|timed?\s*out)\b|失败|报错|未通过|异常|超时", re.IGNORECASE)
+_ZERO_FAIL_RE = re.compile(
+    r"\b(?:0\s+(?:failed|failures?|errors?|err)|(?:failed|failures?|errors?)\s*[:=]\s*0)\b|0\s*(?:个)?(?:失败|报错|异常)",
+    re.IGNORECASE,
+)
+_FILE_PATH_RE = re.compile(
+    r"(?:[\w.@~-]+/[\w./@-]+|\b[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|rb|cpp|cc|c|h|hpp)\b)",
+    re.IGNORECASE,
+)
 
 
 def _parse_json_str_list(raw: Any) -> list[str]:
@@ -62,7 +69,7 @@ def evaluate_pr_test_gate(tests_run: Any) -> dict[str, Any]:
         }
     failing: list[str] = []
     for entry in entries:
-        cleaned = _ZERO_FAIL_RE.sub("", entry)
+        cleaned = _ZERO_FAIL_RE.sub(" ", _FILE_PATH_RE.sub(" ", entry))
         if _FAIL_TOKEN_RE.search(cleaned):
             failing.append(entry)
     passing_count = len(entries) - len(failing)
@@ -386,8 +393,26 @@ def merge_pr(
 
             test_gate = evaluate_pr_test_gate(pr_row["tests_run"] if "tests_run" in pr_row.keys() else "[]")
             blocking_reasons: list[str] = []
-            if cur_status == "changes_requested":
-                blocking_reasons.append("PR 仍有未解决的 Request Changes 评审意见。")
+            unresolved_reviewers: list[str] = []
+            if _table_exists(conn, "task_contribution_reviews"):
+                rev_rows = conn.execute(
+                    "SELECT reviewer_agent_id, verdict FROM task_contribution_reviews "
+                    "WHERE contribution_id = ? ORDER BY created_at ASC, id ASC",
+                    (int(pr_row["id"]),),
+                ).fetchall()
+                latest_verdict: dict[str, str] = {}
+                for rv in rev_rows:
+                    v = str(rv["verdict"] or "")
+                    if v in ("approve", "request_changes"):
+                        latest_verdict[str(rv["reviewer_agent_id"])] = v
+                unresolved_reviewers = [r for r, v in latest_verdict.items() if v == "request_changes"]
+            if cur_status == "changes_requested" or unresolved_reviewers:
+                if unresolved_reviewers:
+                    blocking_reasons.append(
+                        f"PR 仍有未解决的 Request Changes 评审意见（{', '.join(unresolved_reviewers)}）。"
+                    )
+                else:
+                    blocking_reasons.append("PR 仍有未解决的 Request Changes 评审意见。")
             if require_tests and test_gate["status"] != "passed":
                 blocking_reasons.append(test_gate["reason"])
             if blocking_reasons and not force:
