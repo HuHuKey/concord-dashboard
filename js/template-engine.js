@@ -775,3 +775,194 @@ export function buildBatchMarkdown(composed) {
   );
   return [...header, ...sections].join("\n");
 }
+
+export function sanitizeShellSlug(raw, fallback = "session") {
+  const cleaned = String(raw ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/gu, "-")
+    .replace(/^-+|-+$/gu, "")
+    .slice(0, 48);
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
+function strictSingleQuote(value) {
+  return `'${String(value ?? "").replaceAll("'", `'"'"'`)}'`;
+}
+
+function uniqueHeredocDelimiter(slotSlug, content) {
+  const base = `__CONCORD_PROMPT_${slotSlug.toUpperCase().replace(/[^A-Z0-9_]/gu, "_")}__`;
+  let delimiter = base;
+  let counter = 1;
+  while (content.includes(delimiter)) {
+    delimiter = `${base}_${counter}`;
+    counter += 1;
+  }
+  return delimiter;
+}
+
+export function buildSlotAcpCommand(acpId) {
+  switch (acpId) {
+    case "claude-code":
+      return 'claude "$(cat "$PROMPT_FILE")"';
+    case "codex":
+      return 'codex "$(cat "$PROMPT_FILE")"';
+    case "codebuddy":
+      return 'codebuddy -p "$(cat "$PROMPT_FILE")"';
+    case "qoder":
+      return 'qodercli -p "$(cat "$PROMPT_FILE")"';
+    case "deepseek":
+      return 'dsh-assign -C "$WORKDIR" --mode queue "$(cat "$PROMPT_FILE")"';
+    case "gemini":
+      return 'gemini -i "$(cat "$PROMPT_FILE")"';
+    case "opencode":
+      return 'opencode --prompt "$(cat "$PROMPT_FILE")"';
+    default:
+      return (
+        'printf "\\n[Concord] Slot %s (%s) ready.\\nPrompt file: %s\\nRun your ACP client with this prompt.\\n\\n" ' +
+        '"$CONCORD_SLOT" "$CONCORD_ALIAS" "$PROMPT_FILE"; exec "${SHELL:-/bin/bash}"'
+      );
+  }
+}
+
+export function buildLaunchScript(composed, options = {}) {
+  const channelId = sanitizeShellSlug(
+    options.channelId || composed.topic.id || composed.topic.task_prefix,
+    "general",
+  );
+  const defaultSession = `concord-${sanitizeShellSlug(composed.formationId, "team")}-${channelId}`;
+  const sessionName = sanitizeShellSlug(options.sessionName || defaultSession, "concord-team");
+  const layout = ["windows", "tiled", "main-vertical"].includes(options.layout)
+    ? options.layout
+    : "windows";
+  const worktreesEnabled = options.worktrees !== false;
+  const baseRef = options.baseRef || "HEAD";
+  const promptsDir = `.concord/sessions/${sessionName}/prompts`;
+  const worktreeRoot = `.concord/worktrees/${sessionName}`;
+
+  const slots = composed.slots.map((item, idx) => {
+    const safeSlot = sanitizeShellSlug(item.slot, `slot-${idx + 1}`);
+    const num = String(idx + 1).padStart(2, "0");
+    const promptFileName = `${num}-${safeSlot}.md`;
+    const needsWorktree = worktreesEnabled && item.accessMode !== "read_only";
+    const branchName = needsWorktree
+      ? item.branch || `concord/${sessionName}/${safeSlot}`
+      : null;
+    const workdirExpr = needsWorktree
+      ? item.worktree || `$REPO_ROOT/${worktreeRoot}/${safeSlot}`
+      : "$REPO_ROOT";
+    return {
+      ...item,
+      safeSlot,
+      promptFileName,
+      needsWorktree,
+      branchName,
+      workdirExpr,
+      acpCommand: buildSlotAcpCommand(item.acpId),
+    };
+  });
+
+  const lines = [
+    "#!/usr/bin/env bash",
+    "set -euo pipefail",
+    "",
+    "# Concord One-Click Multi-Agent Launcher",
+    `# Formation: ${composed.formationName} (${composed.formationId})`,
+    `# Topic: ${composed.topic.title}`,
+    `# Channel: ${channelId} | Session: ${sessionName} | Layout: ${layout}`,
+    "",
+    'command -v tmux >/dev/null 2>&1 || { echo "Error: tmux is required to launch the formation." >&2; exit 1; }',
+    'REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"',
+    `SESSION_NAME=${strictSingleQuote(sessionName)}`,
+    `CHANNEL_ID=${strictSingleQuote(channelId)}`,
+    `BASE_REF=${strictSingleQuote(baseRef)}`,
+    `PROMPTS_DIR="$REPO_ROOT/${promptsDir}"`,
+    'mkdir -p "$PROMPTS_DIR"',
+    "",
+    "# --- 1. Materialize per-slot prompts ---",
+  ];
+
+  for (const slot of slots) {
+    const promptBody = slot.prompt || "";
+    const delim = uniqueHeredocDelimiter(slot.safeSlot, promptBody);
+    lines.push(`cat > "$PROMPTS_DIR/${slot.promptFileName}" <<'${delim}'`);
+    lines.push(promptBody);
+    lines.push(delim);
+    lines.push("");
+  }
+
+  const worktreeSlots = slots.filter((s) => s.needsWorktree);
+  if (worktreeSlots.length > 0) {
+    lines.push("# --- 2. Prepare isolated git worktrees for writable slots ---");
+    lines.push('command -v git >/dev/null 2>&1 || { echo "Error: git is required for worktree isolation." >&2; exit 1; }');
+    lines.push(`mkdir -p "$REPO_ROOT/${worktreeRoot}"`);
+    lines.push("ensure_worktree() {");
+    lines.push('  local wt_path="$1"');
+    lines.push('  local branch_name="$2"');
+    lines.push('  if [ -d "$wt_path/.git" ] || [ -f "$wt_path/.git" ]; then');
+    lines.push('    echo "[worktree] reusing $wt_path ($branch_name)"');
+    lines.push("    return 0");
+    lines.push("  fi");
+    lines.push('  if git -C "$REPO_ROOT" show-ref --verify --quiet "refs/heads/$branch_name"; then');
+    lines.push('    git -C "$REPO_ROOT" worktree add "$wt_path" "$branch_name"');
+    lines.push("  else");
+    lines.push('    git -C "$REPO_ROOT" worktree add -b "$branch_name" "$wt_path" "$BASE_REF"');
+    lines.push("  fi");
+    lines.push("}");
+    lines.push("");
+    for (const slot of worktreeSlots) {
+      if (slot.branchName) {
+        lines.push(`ensure_worktree "${slot.workdirExpr}" ${strictSingleQuote(slot.branchName)}`);
+      }
+    }
+    lines.push("");
+  }
+
+  lines.push("# --- 3. Launch tmux session with per-slot environment & ACP runtime ---");
+  lines.push('if tmux has-session -t "$SESSION_NAME" 2>/dev/null; then');
+  lines.push('  echo "[tmux] session $SESSION_NAME already exists; attaching..."');
+  lines.push("else");
+
+  for (const [idx, slot] of slots.entries()) {
+    const runnerScriptPath = `"$PROMPTS_DIR/run-${slot.safeSlot}.sh"`;
+    lines.push(`  cat > ${runnerScriptPath} <<'__CONCORD_RUN__'`);
+    lines.push("#!/usr/bin/env bash");
+    lines.push("set -euo pipefail");
+    lines.push(`export CONCORD_CHANNEL_ID=${strictSingleQuote(channelId)}`);
+    lines.push(`export CONCORD_SLOT=${strictSingleQuote(slot.slot)}`);
+    lines.push(`export CONCORD_ALIAS=${strictSingleQuote(slot.alias)}`);
+    lines.push(`export CONCORD_TASK_ID=${strictSingleQuote(slot.taskId)}`);
+    lines.push(`WORKDIR="${slot.workdirExpr}"`);
+    lines.push(`PROMPT_FILE="$PROMPTS_DIR/${slot.promptFileName}"`);
+    lines.push('cd "$WORKDIR"');
+    lines.push(slot.acpCommand);
+    lines.push("__CONCORD_RUN__");
+    lines.push(`  chmod +x ${runnerScriptPath}`);
+    const paneCmd = `"REPO_ROOT=$(printf '%q' "$REPO_ROOT") PROMPTS_DIR=$(printf '%q' "$PROMPTS_DIR") bash $(printf '%q' "$PROMPTS_DIR/run-${slot.safeSlot}.sh")"`;
+    if (idx === 0) {
+      lines.push(
+        `  tmux new-session -d -s "$SESSION_NAME" -n ${strictSingleQuote(slot.safeSlot)} -c "${slot.workdirExpr}" ${paneCmd}`,
+      );
+    } else if (layout === "windows") {
+      lines.push(
+        `  tmux new-window -t "$SESSION_NAME" -n ${strictSingleQuote(slot.safeSlot)} -c "${slot.workdirExpr}" ${paneCmd}`,
+      );
+    } else {
+      lines.push(
+        `  tmux split-window -t "$SESSION_NAME:0" -c "${slot.workdirExpr}" ${paneCmd}`,
+      );
+      lines.push(`  tmux select-layout -t "$SESSION_NAME:0" ${strictSingleQuote(layout)}`);
+    }
+  }
+
+  lines.push('  tmux set-option -t "$SESSION_NAME" remain-on-exit on >/dev/null 2>&1 || true');
+  lines.push("fi");
+  lines.push("");
+  lines.push('if [ -n "${TMUX:-}" ]; then');
+  lines.push('  exec tmux switch-client -t "$SESSION_NAME"');
+  lines.push("else");
+  lines.push('  exec tmux attach-session -t "$SESSION_NAME"');
+  lines.push("fi");
+  lines.push("");
+
+  return lines.join("\n");
+}

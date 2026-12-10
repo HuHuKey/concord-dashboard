@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -13,6 +14,8 @@ import {
   compileComposerSession,
   buildCliCommand,
   buildBatchMarkdown,
+  buildLaunchScript,
+  buildSlotAcpCommand,
 } from "../js/template-engine.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -127,4 +130,43 @@ test("enforces unique Chinese alias, read_only empty expected_files, and write_s
   assert.ok(cli.includes("--formation ai-scientist-v2"));
   const md = buildBatchMarkdown(res);
   assert.ok(md.includes("## 工位 1："));
+});
+
+test("buildLaunchScript generates bash-syntax-valid tmux + git worktree script with isolated writable slots", () => {
+  const draft = createDraftFromPreset(catalog, { recipeId: "dual-review-workers-demo" });
+  draft.topic.title = `Quoted $HOME \`cmd\` 'single' "double" 编队`;
+  const composed = compileComposerSession(catalog, draft);
+  assert.equal(composed.ok, true);
+
+  const script = buildLaunchScript(composed, {
+    channelId: "alpha-sprint",
+    sessionName: "sprint-01",
+    layout: "windows",
+  });
+
+  assert.ok(script.startsWith("#!/usr/bin/env bash\n"));
+  assert.ok(script.includes("CHANNEL_ID='alpha-sprint'"));
+  assert.ok(script.includes("export CONCORD_CHANNEL_ID='alpha-sprint'"));
+  assert.ok(script.includes("ensure_worktree"));
+  assert.ok(script.includes('tmux new-session -d -s "$SESSION_NAME"'));
+  assert.ok(script.includes('tmux new-window -t "$SESSION_NAME"'));
+  assert.ok(script.includes(`Quoted $HOME \`cmd\` 'single' "double" 编队`));
+
+  // Verify generated script passes bash -n syntax validation
+  const syntaxCheck = spawnSync("bash", ["-n"], { input: script, encoding: "utf8" });
+  assert.equal(syntaxCheck.status, 0, syntaxCheck.stderr);
+
+  // Verify no-worktrees + tiled layout mode
+  const tiled = buildLaunchScript(composed, { worktrees: false, layout: "tiled" });
+  assert.equal(tiled.includes("ensure_worktree"), false);
+  assert.ok(tiled.includes(`tmux select-layout -t "$SESSION_NAME:0" 'tiled'`));
+  const tiledCheck = spawnSync("bash", ["-n"], { input: tiled, encoding: "utf8" });
+  assert.equal(tiledCheck.status, 0, tiledCheck.stderr);
+
+  // Verify ACP command mapping
+  assert.equal(buildSlotAcpCommand("claude-code"), 'claude "$(cat "$PROMPT_FILE")"');
+  assert.equal(buildSlotAcpCommand("codex"), 'codex "$(cat "$PROMPT_FILE")"');
+  assert.equal(buildSlotAcpCommand("codebuddy"), 'codebuddy -p "$(cat "$PROMPT_FILE")"');
+  assert.equal(buildSlotAcpCommand("qoder"), 'qodercli -p "$(cat "$PROMPT_FILE")"');
+  assert.equal(buildSlotAcpCommand("gemini"), 'gemini -i "$(cat "$PROMPT_FILE")"');
 });
