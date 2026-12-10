@@ -20,7 +20,16 @@ import struct
 import threading
 import time
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
+
+from auth import (
+    AuthConfig,
+    is_loopback_host,
+    render_login_page,
+    resolve_auth_config,
+    sanitize_next_path,
+    strip_token_from_path,
+)
 
 
 STATIC_DIR = Path(__file__).resolve().parent
@@ -1463,6 +1472,8 @@ class ConcordHTTPServer(ThreadingHTTPServer):
 def make_handler(
     repo_path_or_registry: Path | WorkspaceRegistry,
     broadcaster: StateBroadcaster | None = None,
+    *,
+    auth_config: AuthConfig | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     if isinstance(repo_path_or_registry, WorkspaceRegistry):
         registry = repo_path_or_registry
@@ -1470,6 +1481,8 @@ def make_handler(
         registry = WorkspaceRegistry([repo_path_or_registry])
         if broadcaster is not None:
             registry._broadcasters[registry.default_id] = broadcaster
+
+    effective_auth = auth_config if auth_config is not None else AuthConfig()
 
     class ConcordDashboardHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1483,17 +1496,81 @@ def make_handler(
             content_type: str,
             body: bytes,
             cache_control: str = "no-store",
+            extra_headers: dict[str, str] | None = None,
         ) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", cache_control)
+            if extra_headers:
+                for key, value in extra_headers.items():
+                    self.send_header(key, value)
             self.end_headers()
             self.wfile.write(body)
 
-        def _send_json(self, status: int, payload: Any) -> None:
+        def _send_json(
+            self,
+            status: int,
+            payload: Any,
+            extra_headers: dict[str, str] | None = None,
+        ) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            self._send_bytes(status, "application/json; charset=utf-8", body)
+            self._send_bytes(
+                status,
+                "application/json; charset=utf-8",
+                body,
+                extra_headers=extra_headers,
+            )
+
+        def _is_secure_request(self) -> bool:
+            proto = self.headers.get("X-Forwarded-Proto", "")
+            return proto.split(",")[0].strip().lower() == "https"
+
+        def _send_redirect(self, location: str, *, set_cookie: str | None = None) -> None:
+            headers: dict[str, str] = {"Location": location}
+            if set_cookie is not None:
+                headers["Set-Cookie"] = set_cookie
+            self._send_bytes(
+                HTTPStatus.FOUND,
+                "text/plain; charset=utf-8",
+                b"",
+                cache_control="no-store",
+                extra_headers=headers,
+            )
+
+        def _is_authenticated(self, query_token: str | None = None) -> bool:
+            return effective_auth.is_authenticated(
+                authorization=self.headers.get("Authorization"),
+                token_header=self.headers.get("X-Concord-Token"),
+                cookie_header=self.headers.get("Cookie"),
+                query_token=query_token,
+            )
+
+        def _require_auth_or_respond(self, parsed: Any, qs: dict[str, list[str]]) -> bool:
+            if not effective_auth.enabled:
+                return True
+            query_token = (qs.get("token") or [None])[0]
+            is_api = parsed.path.startswith("/api/")
+            if not is_api and query_token and effective_auth.verify_token(query_token):
+                clean_target = strip_token_from_path(self.path)
+                self._send_redirect(
+                    clean_target,
+                    set_cookie=effective_auth.build_set_cookie_header(secure=self._is_secure_request()),
+                )
+                return False
+            if self._is_authenticated(query_token=query_token if is_api else None):
+                return True
+            if is_api:
+                self._send_json(
+                    HTTPStatus.UNAUTHORIZED,
+                    {"error": "Unauthorized", "auth_required": True},
+                    extra_headers={"WWW-Authenticate": 'Bearer realm="Concord Dashboard"'},
+                )
+                return False
+            clean_next = sanitize_next_path(strip_token_from_path(self.path))
+            login_url = "/login" if clean_next == "/" else f"/login?{urlencode({'next': clean_next})}"
+            self._send_redirect(login_url)
+            return False
 
         def _serve_sse(self, workspace_id: str | None = None) -> None:
             stream_hub = registry.broadcaster_for(workspace_id)
@@ -1536,16 +1613,37 @@ def make_handler(
             include_archived = (qs.get("include_archived") or ["0"])[0] in ("1", "true", "yes")
 
             if parsed.path == "/api/health":
+                query_token = (qs.get("token") or [None])[0]
+                if effective_auth.enabled and not self._is_authenticated(query_token=query_token):
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "auth_required": True},
+                    )
+                    return
                 ws_id, ws_path = registry.resolve(req_workspace)
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "ok": True,
+                        "auth_required": effective_auth.enabled,
                         "default_workspace": registry.default_id,
                         "workspace": ws_id,
                         "repo": str(ws_path),
                     },
                 )
+                return
+            if parsed.path == "/login":
+                next_target = sanitize_next_path((qs.get("next") or ["/"])[0])
+                if not effective_auth.enabled or self._is_authenticated():
+                    self._send_redirect(next_target)
+                    return
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    "text/html; charset=utf-8",
+                    render_login_page(next_path=next_target),
+                )
+                return
+            if not self._require_auth_or_respond(parsed, qs):
                 return
             if parsed.path == "/api/workspaces":
                 self._send_json(
@@ -1633,6 +1731,43 @@ def make_handler(
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
+        def do_POST(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            if parsed.path == "/login":
+                if not effective_auth.enabled:
+                    self._send_redirect("/")
+                    return
+                try:
+                    content_length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    content_length = 0
+                raw_body = self.rfile.read(min(max(content_length, 0), 4096)).decode("utf-8", errors="replace")
+                form = parse_qs(raw_body, keep_blank_values=True)
+                token = (form.get("token") or [""])[0].strip()
+                next_target = sanitize_next_path((form.get("next") or ["/"])[0])
+                if effective_auth.verify_token(token):
+                    self._send_redirect(
+                        next_target,
+                        set_cookie=effective_auth.build_set_cookie_header(secure=self._is_secure_request()),
+                    )
+                    return
+                self._send_bytes(
+                    HTTPStatus.UNAUTHORIZED,
+                    "text/html; charset=utf-8",
+                    render_login_page(next_path=next_target, error="Invalid access token."),
+                )
+                return
+            if parsed.path == "/logout":
+                self._send_redirect(
+                    "/login" if effective_auth.enabled else "/",
+                    set_cookie=effective_auth.build_set_cookie_header(
+                        secure=self._is_secure_request(),
+                        clear=True,
+                    ),
+                )
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
         def _serve_static_dir(
             self,
             url_path: str,
@@ -1684,18 +1819,50 @@ def main() -> None:
     )
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8788, help="Bind port (default: 8788)")
+    parser.add_argument(
+        "--token",
+        default=None,
+        help="Optional access token (or set CONCORD_DASHBOARD_TOKEN)",
+    )
+    parser.add_argument(
+        "--no-auth",
+        action="store_true",
+        help="Disable automatic token auth when binding a non-loopback host",
+    )
     args = parser.parse_args()
 
+    auth_config = resolve_auth_config(
+        host=args.host,
+        cli_token=args.token,
+        no_auth=args.no_auth,
+    )
     explicit = [Path(r) for r in args.repo]
     repos = discover_workspaces(explicit, auto_discover=not args.no_discover)
     registry = WorkspaceRegistry(repos)
     registry.broadcaster_for(registry.default_id)
-    server = ConcordHTTPServer((args.host, args.port), make_handler(registry))
+    server = ConcordHTTPServer(
+        (args.host, args.port),
+        make_handler(registry, auth_config=auth_config),
+    )
+    base_url = f"http://{args.host}:{args.port}"
     print(
-        f"Concord Web Dashboard running at http://{args.host}:{args.port} "
+        f"Concord Web Dashboard running at {base_url} "
         f"(default: {registry.default_id}, workspaces: {len(repos)})",
         flush=True,
     )
+    if auth_config.enabled:
+        if auth_config.auto_generated:
+            print(
+                f"Auth: auto-generated token for non-loopback bind. Open: {base_url}/?token={auth_config.token}",
+                flush=True,
+            )
+        else:
+            print("Auth: enabled (session cookie or Bearer/X-Concord-Token required)", flush=True)
+    elif auth_config.disabled_explicitly and not is_loopback_host(args.host):
+        print(
+            "Warning: authentication explicitly disabled (--no-auth) on non-loopback bind.",
+            flush=True,
+        )
     try:
         server.serve_forever()
     except KeyboardInterrupt:
