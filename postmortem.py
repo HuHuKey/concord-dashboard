@@ -702,7 +702,9 @@ def render_postmortem_markdown(report: dict[str, Any]) -> str:
     if findings:
         lines.extend(["", "### 关键瓶颈发现", ""])
         for f in findings:
-            lines.append(f"- **[{str(f.get('severity', 'low')).upper()}] {f.get('title', '')}**: {f.get('detail', '')}")
+            title = _md_cell(f.get("title", ""))
+            detail = _md_cell(f.get("detail", ""))
+            lines.append(f"- **[{str(f.get('severity', 'low')).upper()}] {title}**: {detail}")
 
     lines.extend(["", "## 3. 成员贡献明细（谁改了什么）", ""])
     if contributors:
@@ -713,8 +715,10 @@ def render_postmortem_markdown(report: dict[str, Any]) -> str:
             ]
         )
         for c in contributors:
-            name = f"{c['alias']} (`{c['agent_id']}`)" if c["alias"] != c["agent_id"] else f"`{c['agent_id']}`"
-            files_preview = ", ".join(f"`{f}`" for f in (c.get("files_touched") or [])[:5])
+            alias_cell = _md_cell(c["alias"])
+            agent_cell = _md_cell(c["agent_id"])
+            name = f"{alias_cell} (`{agent_cell}`)" if c["alias"] != c["agent_id"] else f"`{agent_cell}`"
+            files_preview = ", ".join(f"`{_md_cell(f)}`" for f in (c.get("files_touched") or [])[:5])
             if c.get("files_touched_count", 0) > 5:
                 files_preview += f" 等 {c['files_touched_count']} 个"
             lines.append(
@@ -728,9 +732,10 @@ def render_postmortem_markdown(report: dict[str, Any]) -> str:
     if interceptions:
         for b in interceptions:
             status_tag = "已修复" if b.get("resolved") else "待修复"
+            comment = _md_cell(b["comment"])
             lines.append(
-                f"- **[{status_tag}] {b['task_id']} PR #{b['pr_number']}** (rev {b['revision']}) — "
-                f"Reviewer `{b['reviewer_alias']}` 拦截了 `{b['author_alias']}`：{b['comment']}"
+                f"- **[{status_tag}] {_md_cell(b['task_id'])} PR #{b['pr_number']}** (rev {b['revision']}) — "
+                f"Reviewer `{_md_cell(b['reviewer_alias'])}` 拦截了 `{_md_cell(b['author_alias'])}`：{comment}"
             )
     else:
         lines.append("_本次范围内无 `request_changes` 拦截记录。_")

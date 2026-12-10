@@ -31,7 +31,7 @@ class ConsoleActionError(Exception):
         self.extra = extra or {}
 
 
-_FAIL_TOKEN_RE = re.compile(r"\b(fail(?:ed|ure)?|error|errored|err|broken|crashed|panic|timed?\s*out)\b|失败|报错|未通过|异常|超时", re.IGNORECASE)
+_FAIL_TOKEN_RE = re.compile(r"\b(fail(?:ed|ures?|ing)?|error|errored|err|broken|crashed|panic|timed?\s*out)\b|exit(?:ed)?(?:\s+(?:with\s+)?code)?\s*[1-9]\d*|失败|报错|未通过|异常|超时", re.IGNORECASE)
 _ZERO_FAIL_RE = re.compile(
     r"\b(?:0\s+(?:failed|failures?|errors?|err)|(?:failed|failures?|errors?)\s*[:=]\s*0)\b|0\s*(?:个)?(?:失败|报错|异常)",
     re.IGNORECASE,
@@ -320,7 +320,7 @@ def review_pr(
             _record_event(
                 conn,
                 tool="dashboard_pr_review",
-                status="ok",
+                status="success",
                 task_id=clean_task_id,
                 channel_id=channel_id,
                 project=project,
@@ -358,10 +358,13 @@ def merge_pr(
     pr_number: int,
     comment: str = "",
     reviewer_alias: str = DEFAULT_HUMAN_ALIAS,
-    require_tests: bool = True,
     force: bool = False,
 ) -> dict[str, Any]:
-    """Merge an open/approved PR directly from the Dashboard with Merge Gate checks."""
+    """Merge an open/approved PR directly from the Dashboard with the test gate enforced.
+
+    Only `force=True` can override test or unresolved-review blockers, and the
+    force decision is recorded in the audit event.
+    """
     clean_task_id = str(task_id or "").strip()
     clean_comment = str(comment or "").strip()
     if not clean_task_id:
@@ -413,7 +416,7 @@ def merge_pr(
                     )
                 else:
                     blocking_reasons.append("PR 仍有未解决的 Request Changes 评审意见。")
-            if require_tests and test_gate["status"] != "passed":
+            if test_gate["status"] != "passed":
                 blocking_reasons.append(test_gate["reason"])
             if blocking_reasons and not force:
                 raise ConsoleActionError(
@@ -480,7 +483,7 @@ def merge_pr(
             _record_event(
                 conn,
                 tool="dashboard_pr_merge",
-                status="ok",
+                status="success",
                 task_id=clean_task_id,
                 channel_id=channel_id,
                 project=project,
@@ -491,6 +494,7 @@ def merge_pr(
                         "merge_commit_version": next_version,
                         "forced": bool(force),
                         "test_gate": test_gate["status"],
+                        "require_tests": True,
                     },
                     ensure_ascii=False,
                 ),
@@ -617,7 +621,7 @@ def steer_agent(
             _record_event(
                 conn,
                 tool="dashboard_steer",
-                status="ok",
+                status="success",
                 task_id=resolved_task_id,
                 channel_id=resolved_channel,
                 detail=json.dumps(
@@ -655,6 +659,8 @@ def archive_channel(
     clean_channel = str(channel_id or "").strip()
     if not clean_channel or clean_channel == "all":
         raise ConsoleActionError(400, "缺少有效的 channel_id")
+    if not re.fullmatch(r"[\w][\w.-]{0,63}", clean_channel):
+        raise ConsoleActionError(400, "channel_id 只能包含字母、数字、下划线、点或连字符（最长 64 字符）")
     if archived and clean_channel == "general":
         raise ConsoleActionError(400, "默认频道 #general 不允许归档")
 
@@ -701,7 +707,7 @@ def archive_channel(
             _record_event(
                 conn,
                 tool="dashboard_channel_archive",
-                status="ok",
+                status="success",
                 channel_id=clean_channel,
                 detail=json.dumps(
                     {"channel_id": clean_channel, "status": target_status},
@@ -775,7 +781,7 @@ def kick_agent(
             _record_event(
                 conn,
                 tool="dashboard_agent_kick",
-                status="ok",
+                status="success",
                 channel_id=channel_id,
                 detail=json.dumps(
                     {

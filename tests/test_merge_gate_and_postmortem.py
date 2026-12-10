@@ -313,6 +313,9 @@ class MergeGateHeatmapPostmortemTest(unittest.TestCase):
             "failed",
         )
         self.assertEqual(evaluate_pr_test_gate(["vitest: 8 passed, 1 failed"])["status"], "failed")
+        self.assertEqual(evaluate_pr_test_gate(["pytest: 3 failures"])["status"], "failed")
+        self.assertEqual(evaluate_pr_test_gate(["vitest: failing tests: 2"])["status"], "failed")
+        self.assertEqual(evaluate_pr_test_gate(["command exited with code 1"])["status"], "failed")
 
     def test_file_heatmap_does_not_false_positive_on_single_task_single_pr(self) -> None:
         from server import _compute_file_heatmap
@@ -398,6 +401,38 @@ class MergeGateHeatmapPostmortemTest(unittest.TestCase):
         md = render_postmortem_markdown(
             {
                 **report,
+                "contributors": [
+                    {
+                        "alias": "worker | forged\n| row",
+                        "agent_id": "agent | id",
+                        "tasks_owned": 1,
+                        "prs_authored": 1,
+                        "prs_merged": 0,
+                        "rework_rounds": 0,
+                        "reviews_given": 0,
+                        "approvals_given": 0,
+                        "changes_requested_given": 0,
+                        "messages_sent": 0,
+                        "files_touched": ["src/file|name.py"],
+                        "files_touched_count": 1,
+                    }
+                ],
+                "bug_interceptions": [
+                    {
+                        "resolved": False,
+                        "task_id": "T|1",
+                        "pr_number": 3,
+                        "revision": 1,
+                        "reviewer_alias": "reviewer|x",
+                        "author_alias": "worker",
+                        "comment": "bad|pipe\n## forged heading",
+                    }
+                ],
+                "bottlenecks": {
+                    "top_findings": [
+                        {"severity": "high", "title": "finding | title\n## fake", "detail": "detail|line\nnext"}
+                    ]
+                },
                 "pr_lifecycle": [
                     {
                         "task_id": "T-1",
@@ -413,6 +448,9 @@ class MergeGateHeatmapPostmortemTest(unittest.TestCase):
             }
         )
         self.assertIn("Fix A \\| B Next", md)
+        self.assertIn("bad\\|pipe ## forged heading", md)
+        self.assertIn("finding \\| title ## fake", md)
+        self.assertNotIn("\n## forged heading", md)
 
     def test_merge_gate_blocks_missing_tests_and_allows_force_override(self) -> None:
         # Blocked by default when tests_run is empty

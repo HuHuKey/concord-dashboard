@@ -1692,6 +1692,10 @@ def make_handler(
                 return True
             query_token = (qs.get("token") or [None])[0]
             is_api = parsed.path.startswith("/api/")
+            # Write endpoints never accept credentials from the URL: query
+            # tokens leak into logs/history/Referer, so they are header or
+            # cookie only.
+            allow_query_token = is_api and not parsed.path.startswith("/api/actions/")
             if not is_api and query_token and effective_auth.verify_token(query_token):
                 clean_target = strip_token_from_path(self.path)
                 self._send_redirect(
@@ -1699,7 +1703,7 @@ def make_handler(
                     set_cookie=effective_auth.build_set_cookie_header(secure=self._is_secure_request()),
                 )
                 return False
-            if self._is_authenticated(query_token=query_token if is_api else None):
+            if self._is_authenticated(query_token=query_token if allow_query_token else None):
                 return True
             if is_api:
                 self._send_json(
@@ -1993,8 +1997,7 @@ def make_handler(
                         pr_number=pr_number,
                         comment=str(body.get("comment") or ""),
                         reviewer_alias=str(body.get("reviewer_alias") or "人类控制台"),
-                        require_tests=bool(body.get("require_tests", True)),
-                        force=bool(body.get("force", False)),
+                        force=body.get("force") is True,
                     )
                 elif action_path == "/api/actions/conflict/notify":
                     result = notify_conflict_coordinator(
@@ -2014,14 +2017,14 @@ def make_handler(
                         content=str(body.get("content") or ""),
                         task_id=str(body.get("task_id") or "") or None,
                         channel_id=str(body.get("channel_id") or "") or None,
-                        expects_reply=bool(body.get("expects_reply", True)),
+                        expects_reply=body.get("expects_reply") is not False,
                         sender_alias=str(body.get("sender_alias") or "人类控制台"),
                     )
                 elif action_path == "/api/actions/channel/archive":
                     result = archive_channel(
                         ws_path,
                         channel_id=str(body.get("channel_id") or ""),
-                        archived=bool(body.get("archived", True)),
+                        archived=body.get("archived") is not False,
                     )
                 elif action_path == "/api/actions/agent/kick":
                     result = kick_agent(
