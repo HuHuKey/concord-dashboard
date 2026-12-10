@@ -56,7 +56,27 @@
       </span>
       <span class="brand-name">Concord</span>
       <span class="crumb-sep" aria-hidden="true">/</span>
-      <span class="repo-name" id="repo-name">Loading…</span>
+      <div class="workspace-picker" id="workspace-picker">
+        <button
+          type="button"
+          id="workspace-trigger"
+          class="workspace-trigger"
+          aria-haspopup="listbox"
+          aria-expanded="false"
+          aria-controls="workspace-popover"
+          title="切换工作区"
+        >
+          <span class="ws-trigger-name" id="workspace-trigger-name">Loading…</span>
+          <span class="ws-live-pill is-zero" id="workspace-trigger-badge">
+            <span class="ws-live-dot" aria-hidden="true"></span>
+            <span id="workspace-trigger-count">0</span>
+          </span>
+          <svg class="ws-chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 6l3-3 3 3M5 10l3 3 3-3"/>
+          </svg>
+        </button>
+        <div id="workspace-popover" class="workspace-popover hidden" role="listbox" aria-label="切换仓库"></div>
+      </div>
       <span class="repo-path mono" id="repo-path" hidden></span>
     </div>
     <div class="topbar-center">
@@ -179,6 +199,8 @@
           </svg>
         </button>
       </div>
+
+      <div class="channel-strip" id="channel-strip" aria-label="频道切换"></div>
 
       <div class="agents-scroll" id="agents-scroll">
         <div id="agents-list" class="agents-list"></div>

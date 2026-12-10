@@ -21,8 +21,33 @@ const BOTTOM_STICKY_THRESHOLD_PX = 80;
 const JUMP_BTN_THRESHOLD_PX = 140;
 const GAP_MS = 3 * 60 * 1000;
 
+const MD_CACHE_MAX = 500;
+const markdownCache = new Map();
+
+function cachedMarkdown(m) {
+  const raw = m.content || "";
+  const key = m.message_id ? `${m.message_id}:${raw.length}` : raw;
+  let html = markdownCache.get(key);
+  if (html !== undefined) return html;
+  html = renderMarkdown(raw);
+  if (markdownCache.size >= MD_CACHE_MAX) {
+    const oldest = markdownCache.keys().next().value;
+    if (oldest !== undefined) markdownCache.delete(oldest);
+  }
+  markdownCache.set(key, html);
+  return html;
+}
+
+export function clearMarkdownCache() {
+  markdownCache.clear();
+  renderedMsgIds = [];
+  renderedSliceContext = "";
+}
+
 let activeThreadKey = null;
 let visibleCount = INITIAL_VISIBLE;
+let renderedMsgIds = [];
+let renderedSliceContext = "";
 let pendingScrollToBottom = false;
 let pendingScrollMode = null; // "bottom" | "keep-bottom-anchor" | "preserve-top" | null
 let prevScrollHeight = 0;
@@ -106,7 +131,7 @@ function renderChatMessage(m, selfId, msgById) {
                 })()
               : ""
           }
-          <div class="chat-content md-body${isLong && !expanded ? " collapsed" : ""}${hang ? " hang-punct" : ""}">${renderMarkdown(raw)}</div>
+          <div class="chat-content md-body${isLong && !expanded ? " collapsed" : ""}${hang ? " hang-punct" : ""}">${cachedMarkdown(m)}</div>
           ${
             isLong
               ? `<button type="button" class="expand-btn" data-expand="${esc(m.message_id)}">${
@@ -390,36 +415,76 @@ export function renderMessages(messages, agents) {
   const selfId = state.selectedAgent || null;
   wrap.classList.toggle("is-duplex", Boolean(selfId));
 
-  const blocks = [];
-  if (state.threadOrder === "asc") {
-    blocks.push(loadBarHtml);
-    blocks.push('<div class="thread-spacer" aria-hidden="true"></div>');
-  }
+  // Incremental append when 1-2 new messages arrive at the bottom in asc mode without context/filter changes
+  const sliceContext = `${threadKey}|${state.threadOrder}|${state.filterText}|${selfId || ""}|${state.expandedMsgs.size}`;
+  const sliceIds = slice.map((m) => `${m.message_id}:${m.status || ""}`);
+  const prevLen = renderedMsgIds.length;
+  const canAppend =
+    state.threadOrder === "asc" &&
+    renderedSliceContext === sliceContext &&
+    prevLen > 0 &&
+    sliceIds.length > prevLen &&
+    sliceIds.length - prevLen <= 2 &&
+    renderedMsgIds.every((id, i) => sliceIds[i] === id) &&
+    wrap.querySelector(".chat-msg");
 
-  let prevTs = null;
-  let prevDay = null;
-  for (const m of slice) {
-    const ts = new Date(m.created_at || 0).getTime();
-    const dk = localDayKey(m.created_at);
-    const validTs = !Number.isNaN(ts);
-    if (prevTs === null || dk !== prevDay || (validTs && Math.abs(ts - prevTs) > GAP_MS)) {
-      const cap = fmtChatCapsule(m.created_at);
-      if (cap) blocks.push(`<div class="chat-time-sep"><span>${esc(cap)}</span></div>`);
+  let htmlChanged = false;
+  if (canAppend) {
+    const newMsgs = slice.slice(prevLen);
+    const prevLast = slice[prevLen - 1];
+    let pTs = new Date(prevLast?.created_at || 0).getTime();
+    let pDay = localDayKey(prevLast?.created_at);
+    const appendParts = [];
+    for (const m of newMsgs) {
+      const ts = new Date(m.created_at || 0).getTime();
+      const dk = localDayKey(m.created_at);
+      const validTs = !Number.isNaN(ts);
+      if (dk !== pDay || (validTs && Math.abs(ts - pTs) > GAP_MS)) {
+        const cap = fmtChatCapsule(m.created_at);
+        if (cap) appendParts.push(`<div class="chat-time-sep"><span>${esc(cap)}</span></div>`);
+      }
+      if (validTs) pTs = ts;
+      pDay = dk;
+      appendParts.push(renderChatMessage(m, selfId, msgById));
     }
-    if (validTs) prevTs = ts;
-    prevDay = dk;
-    blocks.push(renderChatMessage(m, selfId, msgById));
-  }
+    wrap.insertAdjacentHTML("beforeend", appendParts.join(""));
+    renderedMsgIds = sliceIds;
+    wrap.dataset.lastHtml = "";
+    htmlChanged = true;
+  } else {
+    const blocks = [];
+    if (state.threadOrder === "asc") {
+      blocks.push(loadBarHtml);
+      blocks.push('<div class="thread-spacer" aria-hidden="true"></div>');
+    }
 
-  if (state.threadOrder === "desc") {
-    blocks.push(loadBarHtml);
-  }
+    let prevTs = null;
+    let prevDay = null;
+    for (const m of slice) {
+      const ts = new Date(m.created_at || 0).getTime();
+      const dk = localDayKey(m.created_at);
+      const validTs = !Number.isNaN(ts);
+      if (prevTs === null || dk !== prevDay || (validTs && Math.abs(ts - prevTs) > GAP_MS)) {
+        const cap = fmtChatCapsule(m.created_at);
+        if (cap) blocks.push(`<div class="chat-time-sep"><span>${esc(cap)}</span></div>`);
+      }
+      if (validTs) prevTs = ts;
+      prevDay = dk;
+      blocks.push(renderChatMessage(m, selfId, msgById));
+    }
 
-  const nextMsgHtml = blocks.join("");
-  const htmlChanged = wrap.dataset.lastHtml !== nextMsgHtml;
-  if (htmlChanged) {
-    wrap.dataset.lastHtml = nextMsgHtml;
-    wrap.innerHTML = nextMsgHtml;
+    if (state.threadOrder === "desc") {
+      blocks.push(loadBarHtml);
+    }
+
+    const nextMsgHtml = blocks.join("");
+    htmlChanged = wrap.dataset.lastHtml !== nextMsgHtml;
+    if (htmlChanged) {
+      wrap.dataset.lastHtml = nextMsgHtml;
+      wrap.innerHTML = nextMsgHtml;
+    }
+    renderedMsgIds = sliceIds;
+    renderedSliceContext = sliceContext;
   }
 
   const mode = pendingScrollMode;

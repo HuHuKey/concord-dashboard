@@ -53,8 +53,36 @@ export function writeText(key, val) {
   }
 }
 
+export function readUrlParam(key) {
+  try {
+    return new URLSearchParams(window.location.search).get(key) || "";
+  } catch (_) {
+    return "";
+  }
+}
+
+export function syncUrlParams(workspace, channel) {
+  try {
+    const url = new URL(window.location.href);
+    if (workspace) url.searchParams.set("workspace", workspace);
+    else url.searchParams.delete("workspace");
+    if (channel && channel !== "all") url.searchParams.set("channel", channel);
+    else url.searchParams.delete("channel");
+    window.history.replaceState(null, "", url.toString());
+  } catch (_) {
+    /* 忽略 */
+  }
+}
+
 export const state = {
   data: null,
+  workspaces: [],
+  selectedWorkspace: readUrlParam("workspace") || readText("concord.workspace", ""),
+  selectedChannel: readUrlParam("channel") || readText("concord.channel", "all"),
+  includeArchived: false,
+  archivedExpanded: false,
+  ephemeralExpanded: false,
+  showArchivedChannels: false,
   selectedAgent: null,
   selectedPair: null,
   selectedTaskId: null,
@@ -89,8 +117,14 @@ export const state = {
 };
 
 export const els = {
-  repoName: document.getElementById("repo-name"),
+  workspacePicker: document.getElementById("workspace-picker"),
+  workspaceTrigger: document.getElementById("workspace-trigger"),
+  workspaceTriggerName: document.getElementById("workspace-trigger-name"),
+  workspaceTriggerBadge: document.getElementById("workspace-trigger-badge"),
+  workspaceTriggerCount: document.getElementById("workspace-trigger-count"),
+  workspacePopover: document.getElementById("workspace-popover"),
   repoPath: document.getElementById("repo-path"),
+  channelStrip: document.getElementById("channel-strip"),
   filterInput: document.getElementById("filter-input"),
   clearAgentBtn: document.getElementById("clear-agent-btn"),
   clearPairBtn: document.getElementById("clear-pair-btn"),
@@ -121,8 +155,36 @@ export const GROUP_CHEVRON_SVG =
   '<svg class="group-chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor"' +
   ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>';
 
+const filterTextCache = new WeakMap();
+
+function searchableText(obj) {
+  if (!obj || typeof obj !== "object") return String(obj || "").toLowerCase();
+  let cached = filterTextCache.get(obj);
+  if (cached !== undefined) return cached;
+  const parts = [
+    obj.agent_id,
+    obj.alias,
+    obj.kind,
+    obj.branch,
+    obj.summary,
+    obj.channel_id,
+    obj.sender_agent_id,
+    obj.recipient_agent_id,
+    obj.content,
+    obj.task_id,
+    obj.title,
+    obj.tool,
+    obj.detail,
+    obj.assigned_agent_id,
+    obj.owner,
+  ];
+  cached = parts.filter(Boolean).join("\n").toLowerCase();
+  filterTextCache.set(obj, cached);
+  return cached;
+}
+
 export function matchesFilter(obj) {
   const q = state.filterText.trim().toLowerCase();
   if (!q) return true;
-  return JSON.stringify(obj).toLowerCase().includes(q);
+  return searchableText(obj).includes(q);
 }

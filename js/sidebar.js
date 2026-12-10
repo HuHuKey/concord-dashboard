@@ -1,6 +1,6 @@
 // Agents sidebar (DOM pooling, collapse, tooltips) and Alerts panel.
 import { actions } from "./actions.js";
-import { GROUP_CHEVRON_SVG, els, matchesFilter, readFlag, state, writeFlag } from "./state.js";
+import { GROUP_CHEVRON_SVG, els, matchesFilter, readFlag, state, syncUrlParams, writeFlag, writeText } from "./state.js";
 import {
   agentAvatarClass,
   agentBranch,
@@ -18,12 +18,15 @@ import {
 
 const SIDEBAR_STORAGE_KEY = "concord.sidebar.collapsed";
 
-function renderAgentCard(agent) {
+function renderAgentCard(agent, opts = {}) {
   const online = isOnline(agent);
   const selected = state.selectedAgent === agent.agent_id;
+  const isChild = Boolean(opts.isChild);
   const cls = [
     "agent-card",
     online ? "is-online" : "is-offline",
+    agent.liveness === "archived" ? "is-archived" : "",
+    isChild ? "is-child" : "",
     selected ? "is-selected" : "",
   ]
     .filter(Boolean)
@@ -31,6 +34,15 @@ function renderAgentCard(agent) {
 
   const task = agentTaskLine(agent);
   const branch = agentBranch(agent);
+  const channelList = Array.isArray(agent.channel_ids) && agent.channel_ids.length
+    ? agent.channel_ids
+    : agent.channel_id
+      ? [agent.channel_id]
+      : [];
+  const channelTags =
+    state.selectedChannel === "all"
+      ? channelList.filter((c) => c && c !== "general")
+      : [];
   const age = fmtAge(agent.heartbeat_age_seconds);
   const alias = (agent.alias || "").trim();
   const shortId = agentShortId(agent.agent_id);
@@ -47,15 +59,17 @@ function renderAgentCard(agent) {
       </span>
       <span class="agent-body">
         <span class="agent-row1">
-          <span class="agent-name" data-name-key="${esc(nameKey)}" title="${esc(fullTitle)}">${esc(alias || shortId)}${
+          <span class="agent-name" data-name-key="${esc(nameKey)}" title="${esc(fullTitle)}">${isChild ? '<span class="agent-child-mark" aria-hidden="true">↳</span>' : ""}${esc(alias || shortId)}${
             alias ? ` <span class="agent-id-tag">${esc(shortId)}</span>` : ""
           }</span>
           <span class="agent-time">${esc(age)}</span>
         </span>
         <span class="agent-row2 ${task.idle ? "is-idle" : ""}" title="${esc(task.text)}">${esc(task.text)}</span>
         ${
-          branch
-            ? `<span class="agent-row3"><span class="agent-branch" title="${esc(branch)}">⎇ ${esc(branch)}</span></span>`
+          branch || channelTags.length
+            ? `<span class="agent-row3">${
+                channelTags.map((c) => `<span class="agent-channel-tag">#${esc(c)}</span>`).join("")
+              }${branch ? `<span class="agent-branch" title="${esc(branch)}">⎇ ${esc(branch)}</span>` : ""}</span>`
             : ""
         }
       </span>
@@ -81,11 +95,21 @@ function compareOfflineAgents(a, b) {
   return (a.agent_id || "").localeCompare(b.agent_id || "");
 }
 
-function syncAgentCard(card, agent) {
+function syncAgentCard(card, agent, opts = {}) {
   const online = isOnline(agent);
   const selected = state.selectedAgent === agent.agent_id;
+  const isChild = Boolean(opts.isChild);
   const task = agentTaskLine(agent);
   const branch = agentBranch(agent);
+  const channelList = Array.isArray(agent.channel_ids) && agent.channel_ids.length
+    ? agent.channel_ids
+    : agent.channel_id
+      ? [agent.channel_id]
+      : [];
+  const channelTags =
+    state.selectedChannel === "all"
+      ? channelList.filter((c) => c && c !== "general")
+      : [];
   const age = fmtAge(agent.heartbeat_age_seconds);
   const alias = (agent.alias || "").trim();
   const shortId = agentShortId(agent.agent_id);
@@ -94,6 +118,8 @@ function syncAgentCard(card, agent) {
 
   card.classList.toggle("is-online", online);
   card.classList.toggle("is-offline", !online);
+  card.classList.toggle("is-archived", agent.liveness === "archived");
+  card.classList.toggle("is-child", isChild);
   card.classList.toggle("is-selected", selected);
   const pressed = selected ? "true" : "false";
   if (card.getAttribute("aria-pressed") !== pressed) {
@@ -108,10 +134,10 @@ function syncAgentCard(card, agent) {
 
   const nameEl = card.querySelector(".agent-name");
   if (nameEl) {
-    const nameKey = JSON.stringify([alias, shortId]);
+    const nameKey = JSON.stringify([alias, shortId, isChild]);
     if (nameEl.dataset.nameKey !== nameKey) {
       nameEl.dataset.nameKey = nameKey;
-      nameEl.innerHTML = `${esc(alias || shortId)}${
+      nameEl.innerHTML = `${isChild ? '<span class="agent-child-mark" aria-hidden="true">↳</span>' : ""}${esc(alias || shortId)}${
         alias ? ` <span class="agent-id-tag">${esc(shortId)}</span>` : ""
       }`;
     }
@@ -133,20 +159,18 @@ function syncAgentCard(card, agent) {
   const bodyEl = card.querySelector(".agent-body");
   if (bodyEl) {
     let row3 = bodyEl.querySelector(".agent-row3");
-    if (branch) {
-      const branchText = `⎇ ${branch}`;
+    if (branch || channelTags.length) {
+      const nextHtml = `${
+        channelTags.map((c) => `<span class="agent-channel-tag">#${esc(c)}</span>`).join("")
+      }${branch ? `<span class="agent-branch" title="${esc(branch)}">⎇ ${esc(branch)}</span>` : ""}`;
       if (!row3) {
         row3 = document.createElement("span");
         row3.className = "agent-row3";
-        const chip = document.createElement("span");
-        chip.className = "agent-branch";
-        row3.appendChild(chip);
         bodyEl.appendChild(row3);
       }
-      const chip = row3.querySelector(".agent-branch");
-      if (chip) {
-        if (chip.textContent !== branchText) chip.textContent = branchText;
-        if (chip.title !== branch) chip.title = branch;
+      if (row3.dataset.row3Key !== nextHtml) {
+        row3.dataset.row3Key = nextHtml;
+        row3.innerHTML = nextHtml;
       }
     } else if (row3) {
       row3.remove();
@@ -154,33 +178,58 @@ function syncAgentCard(card, agent) {
   }
 }
 
+function orderWithParents(list) {
+  const byId = new Set(list.map((a) => a.agent_id));
+  const childrenByParent = new Map();
+  const roots = [];
+  for (const agent of list) {
+    const pid = agent.parent_agent_id;
+    if (pid && pid !== agent.agent_id && byId.has(pid)) {
+      if (!childrenByParent.has(pid)) childrenByParent.set(pid, []);
+      childrenByParent.get(pid).push(agent);
+    } else {
+      roots.push(agent);
+    }
+  }
+  const ordered = [];
+  for (const root of roots) {
+    ordered.push({ agent: root, isChild: false });
+    const kids = childrenByParent.get(root.agent_id) || [];
+    for (const child of kids) {
+      ordered.push({ agent: child, isChild: true });
+    }
+  }
+  return ordered;
+}
+
 function syncAgentGroup(key, label, agents, cardPool, opts = {}) {
+  const displayCount = opts.countOverride != null ? opts.countOverride : agents.length;
   let groupEl = els.agentsList.querySelector(`.agent-group[data-group="${key}"]`);
-  if (!agents.length) {
+  if (!displayCount && !agents.length) {
     if (groupEl) groupEl.remove();
     return null;
   }
 
-  const { collapsible = false, expanded = true } = opts;
+  const { collapsible = false, expanded = true, toggleKey = key } = opts;
   if (!groupEl) {
     groupEl = document.createElement("div");
     groupEl.className = `agent-group${collapsible ? " is-collapsible" : ""}`;
     groupEl.dataset.group = key;
     groupEl.innerHTML = collapsible
-      ? `<button type="button" class="agent-group-head is-toggle" data-offline-toggle="1" aria-expanded="${expanded ? "true" : "false"}">
+      ? `<button type="button" class="agent-group-head is-toggle" data-group-toggle="${esc(toggleKey)}" aria-expanded="${expanded ? "true" : "false"}">
           <span class="group-toggle-left">${GROUP_CHEVRON_SVG}<span>${esc(label)}</span></span>
-          <span class="group-num">${agents.length}</span>
+          <span class="group-num">${displayCount}</span>
         </button>`
       : `<div class="agent-group-head">
           <span>${esc(label)}</span>
-          <span class="group-num">${agents.length}</span>
+          <span class="group-num">${displayCount}</span>
         </div>`;
   } else {
     const numEl = groupEl.querySelector(".group-num");
-    const countText = String(agents.length);
+    const countText = String(displayCount);
     if (numEl && numEl.textContent !== countText) numEl.textContent = countText;
     if (collapsible) {
-      const toggleEl = groupEl.querySelector("[data-offline-toggle]");
+      const toggleEl = groupEl.querySelector("[data-group-toggle]");
       const expStr = expanded ? "true" : "false";
       if (toggleEl && toggleEl.getAttribute("aria-expanded") !== expStr) {
         toggleEl.setAttribute("aria-expanded", expStr);
@@ -196,13 +245,14 @@ function syncAgentGroup(key, label, agents, cardPool, opts = {}) {
     return groupEl;
   }
 
-  const desiredCards = agents.map((agent) => {
+  const ordered = orderWithParents(agents);
+  const desiredCards = ordered.map(({ agent, isChild }) => {
     let card = cardPool.get(agent.agent_id);
     if (card) {
       cardPool.delete(agent.agent_id);
-      syncAgentCard(card, agent);
+      syncAgentCard(card, agent, { isChild });
     } else {
-      card = createElementFromHtml(renderAgentCard(agent));
+      card = createElementFromHtml(renderAgentCard(agent, { isChild }));
     }
     return card;
   });
@@ -229,9 +279,21 @@ function bindAgentListEvents() {
   els.agentsList.dataset.agentsBound = "1";
 
   els.agentsList.addEventListener("click", (e) => {
-    const offlineToggle = e.target.closest("[data-offline-toggle]");
-    if (offlineToggle) {
-      state.offlineExpanded = !state.offlineExpanded;
+    const groupToggle = e.target.closest("[data-group-toggle]");
+    if (groupToggle) {
+      const kind = groupToggle.getAttribute("data-group-toggle");
+      if (kind === "offline") {
+        state.offlineExpanded = !state.offlineExpanded;
+      } else if (kind === "ephemeral") {
+        state.ephemeralExpanded = !state.ephemeralExpanded;
+      } else if (kind === "archived") {
+        state.archivedExpanded = !state.archivedExpanded;
+        if (state.archivedExpanded && !state.includeArchived) {
+          state.includeArchived = true;
+          actions.fetchState?.({ reactive: true });
+          return;
+        }
+      }
       if (state.data) renderAgents(state.data.agents || []);
       return;
     }
@@ -244,6 +306,70 @@ function bindAgentListEvents() {
   });
 }
 
+export function renderChannels(channels) {
+  const strip = els.channelStrip;
+  if (!strip) return;
+  if (!strip.dataset.bound) {
+    strip.dataset.bound = "1";
+    strip.addEventListener("click", (e) => {
+      const archToggle = e.target.closest("[data-toggle-archived-channels]");
+      if (archToggle) {
+        state.showArchivedChannels = !state.showArchivedChannels;
+        renderChannels(state.data?.channels || []);
+        return;
+      }
+      const btn = e.target.closest("[data-channel-id]");
+      if (!btn) return;
+      const cid = btn.getAttribute("data-channel-id") || "all";
+      if (cid === state.selectedChannel) return;
+      state.selectedChannel = cid;
+      state.selectedAgent = null;
+      state.selectedPair = null;
+      writeText("concord.channel", cid);
+      syncUrlParams(state.selectedWorkspace, cid);
+      actions.onChannelChange?.();
+    });
+  }
+
+  const allList = Array.isArray(channels) ? channels : [];
+  const activeChannels = allList.filter((c) => c.status !== "archived");
+  const archivedChannels = allList.filter((c) => c.status === "archived");
+  const visibleChannels = state.showArchivedChannels ? allList : activeChannels;
+  const totalLive = activeChannels.reduce((acc, c) => acc + (c.live_count || 0), 0);
+
+  const pills = [
+    `<button type="button" class="channel-pill${state.selectedChannel === "all" ? " active" : ""}" data-channel-id="all" aria-pressed="${state.selectedChannel === "all" ? "true" : "false"}">
+      <span class="ch-hash">#</span><span>全部</span>${totalLive > 0 ? `<span class="ch-badge is-live">${totalLive}</span>` : ""}
+    </button>`,
+    ...visibleChannels.map((ch) => {
+      const on = state.selectedChannel === ch.channel_id;
+      const isArch = ch.status === "archived";
+      const titleParts = [ch.name || ch.channel_id];
+      if (ch.description) titleParts.push(ch.description);
+      titleParts.push(`在线 ${ch.live_count || 0} · 任务 ${ch.task_count || 0} · 消息 ${ch.message_count || 0}`);
+      return `<button type="button" class="channel-pill${on ? " active" : ""}${isArch ? " is-archived" : ""}" data-channel-id="${esc(ch.channel_id)}" aria-pressed="${on ? "true" : "false"}" title="${esc(titleParts.join(" — "))}">
+        <span class="ch-hash">#</span><span class="ch-name">${esc(ch.name || ch.channel_id)}</span>${
+          ch.live_count > 0 ? `<span class="ch-badge is-live">${ch.live_count}</span>` : ""
+        }
+      </button>`;
+    }),
+  ];
+
+  if (archivedChannels.length > 0) {
+    pills.push(
+      `<button type="button" class="channel-pill channel-arch-toggle${state.showArchivedChannels ? " active" : ""}" data-toggle-archived-channels="1" title="显示或隐藏已归档频道">
+        <span>归档频道 (${archivedChannels.length})</span>
+      </button>`,
+    );
+  }
+
+  const html = pills.join("");
+  if (strip.dataset.lastHtml !== html) {
+    strip.dataset.lastHtml = html;
+    strip.innerHTML = html;
+  }
+}
+
 // 只有内容真的溢出时才显示底部渐隐，避免遮住「离线」折叠按钮
 function syncAgentsScrollHint() {
   const el = document.getElementById("agents-scroll");
@@ -254,8 +380,16 @@ function syncAgentsScrollHint() {
 export function renderAgents(agents) {
   bindAgentListEvents();
   const filtered = agents.filter(matchesFilter);
-  els.agentsCount.textContent = String(filtered.length);
-  if (!filtered.length) {
+  const online = filtered.filter((a) => !a.is_ephemeral && isOnline(a) && a.liveness !== "archived").sort(compareOnlineAgents);
+  const offline = filtered.filter((a) => !a.is_ephemeral && !isOnline(a) && a.liveness !== "archived").sort(compareOfflineAgents);
+  const ephemeral = filtered.filter((a) => a.is_ephemeral && a.liveness !== "archived").sort(compareOfflineAgents);
+  const archived = filtered.filter((a) => a.liveness === "archived").sort(compareOfflineAgents);
+  const archivedTotal = state.includeArchived
+    ? archived.length
+    : (state.data?.counts?.archived ?? archived.length);
+
+  els.agentsCount.textContent = String(online.length + offline.length);
+  if (!filtered.length && !archivedTotal) {
     if (!els.agentsList.querySelector(":scope > .empty")) {
       els.agentsList.innerHTML = '<div class="empty">暂无匹配的 Agent</div>';
     }
@@ -265,9 +399,6 @@ export function renderAgents(agents) {
 
   const emptyEl = els.agentsList.querySelector(":scope > .empty");
   if (emptyEl) emptyEl.remove();
-
-  const online = filtered.filter(isOnline).sort(compareOnlineAgents);
-  const offline = filtered.filter((a) => !isOnline(a)).sort(compareOfflineAgents);
 
   // 原地复用已有 .agent-card DOM 节点，避免轮询重建引发图标重绘、动画复位与闪动
   const cardPool = new Map();
@@ -279,9 +410,24 @@ export function renderAgents(agents) {
   const offlineGroup = syncAgentGroup("offline", "离线", offline, cardPool, {
     collapsible: true,
     expanded: state.offlineExpanded,
+    toggleKey: "offline",
   });
+  const ephemeralGroup = syncAgentGroup("ephemeral", "临时 / 静默会话", ephemeral, cardPool, {
+    collapsible: true,
+    expanded: state.ephemeralExpanded,
+    toggleKey: "ephemeral",
+  });
+  const archivedGroup =
+    archivedTotal > 0
+      ? syncAgentGroup("archived", "已归档", archived, cardPool, {
+          collapsible: true,
+          expanded: state.archivedExpanded,
+          toggleKey: "archived",
+          countOverride: archivedTotal,
+        })
+      : null;
 
-  const desiredGroups = [onlineGroup, offlineGroup].filter(Boolean);
+  const desiredGroups = [onlineGroup, offlineGroup, ephemeralGroup, archivedGroup].filter(Boolean);
   let cursor = els.agentsList.firstElementChild;
   for (const grp of desiredGroups) {
     if (cursor === grp) {

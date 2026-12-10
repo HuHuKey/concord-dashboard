@@ -280,9 +280,7 @@ html, body {
   grid-template-columns: minmax(0, 1fr) minmax(280px, 420px) minmax(0, 1fr);
   align-items: center;
   gap: 16px;
-  background: var(--topbar-bg);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: var(--surface);
   border-bottom: 1px solid var(--border);
   transition: background 0.2s ease, border-color 0.2s ease;
 }
@@ -331,18 +329,14 @@ html, body {
 @keyframes concordArmIn2 { 0% { opacity: 0; transform: translate(-19px, 11px); } 100% { opacity: 1; transform: translate(0, 0); } }
 @keyframes concordDotPop { 0% { opacity: 0; transform: scale(0); } 100% { opacity: 1; transform: scale(1); } }
 
-/* 旋转直接作用于 SVG 容器走 GPU 合成层；12s = 2.4s * 5 与三相接力周期整倍对齐，首尾无跳变 */
+/* 静态展示以降低主线程/合成层开销，仅在 hover 时轻微过渡 */
 .concord-logo.mode-relay {
   transform-origin: 47.656% 50%;
-  will-change: transform;
-  animation: concordSlowOrbit 12s linear infinite;
+  transition: transform 0.35s ease;
 }
-.mode-relay .c-dot-0 { animation: concordRelayPulse 2.4s ease-in-out 0s infinite; }
-.mode-relay .c-dot-1 { animation: concordRelayPulse 2.4s ease-in-out -0.8s infinite; }
-.mode-relay .c-dot-2 { animation: concordRelayPulse 2.4s ease-in-out -1.6s infinite; }
-.mode-relay .c-arm-0 { animation: concordArmGlow 2.4s ease-in-out 0s infinite; }
-.mode-relay .c-arm-1 { animation: concordArmGlow 2.4s ease-in-out -0.8s infinite; }
-.mode-relay .c-arm-2 { animation: concordArmGlow 2.4s ease-in-out -1.6s infinite; }
+.graph-guide:hover .concord-logo.mode-relay {
+  transform: rotate(15deg);
+}
 
 @keyframes concordSlowOrbit {
   0% { transform: rotate(0deg); }
@@ -1096,31 +1090,11 @@ html, body {
 
 .agent-status.is-online {
   background: var(--status-online);
-}
-
-.agent-status.is-online::after {
-  content: "";
-  position: absolute;
-  inset: -2px;
-  border-radius: inherit;
-  background: rgba(16, 185, 129, 0.38);
-  pointer-events: none;
-  will-change: transform, opacity;
-  animation: agent-pulse 2.6s ease-out infinite;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2);
 }
 
 .agent-card.is-selected .agent-status {
   border-color: var(--surface);
-}
-
-@keyframes agent-pulse {
-  0% { transform: scale(1); opacity: 0.6; }
-  70% { transform: scale(1.75); opacity: 0; }
-  100% { transform: scale(1.75); opacity: 0; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .agent-status.is-online, .agent-status.is-online::after { animation: none; }
 }
 
 /* 折叠态：选中头像加 2px 主题色外环 */
@@ -3692,4 +3666,322 @@ tr.task-row.selected { background: var(--accent-soft); }
   color: var(--muted);
   font-family: var(--font-mono);
   margin-left: 4px;
+}
+
+/* Topbar custom Linear/Vercel-style workspace popover */
+.workspace-picker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.workspace-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 240px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.workspace-trigger:hover {
+  background: var(--surface-subtle-hover, var(--surface-subtle));
+  border-color: var(--border);
+}
+
+.workspace-trigger:focus {
+  outline: none;
+}
+
+.workspace-trigger:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.25);
+}
+
+.ws-trigger-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-chevron {
+  flex: none;
+  color: var(--muted);
+}
+
+.ws-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.12);
+  color: var(--ok, #059669);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.ws-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.ws-live-pill.is-zero {
+  background: var(--surface-subtle);
+  color: var(--muted);
+}
+
+.workspace-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 50;
+  min-width: 260px;
+  max-width: 340px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-elevated, var(--surface));
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+}
+
+.ws-pop-head {
+  padding: 4px 8px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+
+.ws-pop-search-wrap {
+  padding: 0 4px 6px;
+}
+
+.ws-pop-filter {
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.ws-pop-filter:focus {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.25);
+}
+
+.ws-pop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.ws-pop-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.ws-pop-item:hover,
+.ws-pop-item.is-focused {
+  background: var(--surface-subtle-hover, var(--surface-subtle));
+}
+
+.ws-pop-item.is-active {
+  background: var(--accent-soft, rgba(59, 130, 246, 0.08));
+}
+
+.ws-pop-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ws-pop-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ws-pop-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-pop-sub {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-pop-check {
+  width: 14px;
+  flex: none;
+  text-align: center;
+  color: var(--accent, #2563eb);
+  font-weight: 700;
+  font-size: 12px;
+}
+
+.ws-pop-check-spacer {
+  width: 14px;
+  flex: none;
+}
+
+.ws-pop-empty {
+  padding: 12px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.stage {
+  transition: opacity 0.16s ease;
+}
+
+.stage.is-switching {
+  opacity: 0.62;
+}
+
+/* Sidebar channel strip */
+.channel-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 2px 4px 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border-subtle, var(--border));
+}
+
+.sidebar.is-collapsed .channel-strip {
+  display: none;
+}
+
+.channel-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.channel-pill:hover {
+  background: var(--surface-subtle-hover);
+  color: var(--ink);
+}
+
+.channel-pill.active {
+  background: var(--accent-soft, rgba(59, 130, 246, 0.12));
+  border-color: var(--accent, #3b82f6);
+  color: var(--accent, #2563eb);
+  font-weight: 600;
+}
+
+.channel-pill.is-archived {
+  opacity: 0.72;
+}
+
+.channel-pill .ch-hash {
+  opacity: 0.65;
+  font-family: var(--font-mono);
+}
+
+.channel-pill .ch-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 120px;
+}
+
+.channel-pill .ch-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.14);
+  color: var(--ok, #059669);
+}
+
+/* Child subagent card nesting & channel tag */
+.agent-card.is-child {
+  margin-left: 14px;
+  width: calc(100% - 14px);
+  border-left: 2px solid var(--border-strong);
+}
+
+.agent-child-mark {
+  color: var(--muted);
+  margin-right: 4px;
+  font-family: var(--font-mono);
+}
+
+.agent-channel-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  margin-right: 4px;
+  border-radius: 5px;
+  background: var(--surface-subtle);
+  color: var(--accent, #2563eb);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.agent-card.is-archived {
+  opacity: 0.65;
 }
