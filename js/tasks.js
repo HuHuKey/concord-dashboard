@@ -1,6 +1,8 @@
 // Task status badges, task table view, task detail context (with GitHub PR-style collaboration), and global slide-over drawer.
 import { actions } from "./actions.js";
 import { renderParagraphs } from "./markdown.js";
+import { notifyConflictCoordinator, openPrActionModal, showConsoleToast } from "./console-actions.js";
+import { openPostmortemModal } from "./postmortem.js";
 import { els, matchesFilter, state } from "./state.js";
 import {
   agentIconHtml,
@@ -225,7 +227,7 @@ function renderCollaboratorsSection(task) {
   `;
 }
 
-function renderPrCard(pr) {
+function renderPrCard(pr, taskId) {
   const statusMeta = PR_STATUS_META[pr.status] || { cls: "is-pr-open", label: pr.status || "open", icon: "●" };
   const summary = pr.review_summary || {};
   const approvedBy = summary.approved_by || [];
@@ -246,6 +248,18 @@ function renderPrCard(pr) {
     gateBadge = `<span class="pr-gate-chip is-ready">已批准 · 可合并 (${approvedBy.length})</span>`;
   } else {
     gateBadge = '<span class="pr-gate-chip is-open">等待评审 / 可合并</span>';
+  }
+
+  let testGateBadge = "";
+  const testGate = summary.test_gate || null;
+  if (!["merged", "closed"].includes(pr.status) && testGate) {
+    if (testGate.status === "passed") {
+      testGateBadge = `<span class="pr-gate-chip is-test-pass" title="${esc(testGate.reason || "")}">✓ 测试凭证 (${esc(testGate.test_count)})</span>`;
+    } else if (testGate.status === "failed") {
+      testGateBadge = `<span class="pr-gate-chip is-test-fail" title="${esc(testGate.reason || "")}">✕ 测试失败 (${esc((testGate.failing_entries || []).length)})</span>`;
+    } else {
+      testGateBadge = `<span class="pr-gate-chip is-test-missing" title="${esc(testGate.reason || "")}">⚠ 缺少测试凭证</span>`;
+    }
   }
 
   const reviewersHtml =
@@ -317,6 +331,7 @@ function renderPrCard(pr) {
       </div>
       <div class="pr-review-bar">
         ${gateBadge}
+        ${testGateBadge}
         ${reviewersHtml}
       </div>
       <div class="pr-card-body">
@@ -327,6 +342,15 @@ function renderPrCard(pr) {
         ${(pr.known_risks || []).length ? `<div class="pr-field"><div class="pr-sub-label">已知风险</div>${renderBullets(pr.known_risks)}</div>` : ""}
       </div>
       ${reviewsHtml}
+      ${
+        !["merged", "closed"].includes(pr.status)
+          ? `<div class="pr-hitl-actions" data-pr-task="${esc(taskId)}" data-pr-num="${esc(pr.pr_number)}" data-pr-title="${esc(pr.title || "")}">
+               <button type="button" class="btn btn-sm pr-act-approve" data-pr-action="approve">✓ Approve</button>
+               <button type="button" class="btn btn-sm pr-act-changes" data-pr-action="request_changes">✕ Request Changes</button>
+               <button type="button" class="btn btn-sm btn-primary pr-act-merge" data-pr-action="merge">⛙ Merge</button>
+             </div>`
+          : ""
+      }
     </article>
   `;
 }
@@ -353,7 +377,7 @@ function renderContributionsSection(task) {
         <span class="mono hint">${esc(statsText)}</span>
       </div>
       <div class="pr-list">
-        ${prs.map(renderPrCard).join("")}
+        ${prs.map((p) => renderPrCard(p, task.task_id)).join("")}
       </div>
     </div>
   `;
@@ -438,7 +462,120 @@ export function renderTaskDetail(task) {
   }
 }
 
+
+function renderFileHeatmap(heatmap) {
+  const host = document.getElementById("file-heatmap-panel");
+  if (!host) return;
+  const files = heatmap?.files || [];
+  if (!files.length) {
+    host.classList.add("hidden");
+    host.dataset.lastHtml = "";
+    host.innerHTML = "";
+    return;
+  }
+  host.classList.remove("hidden");
+  const conflictCount = Number(heatmap?.conflict_count || 0);
+  const topFiles = files.slice(0, 8);
+  const maxHeat = Math.max(...topFiles.map((f) => Number(f.heat_score || 1)), 1);
+
+  const nextHtml = `
+    <div class="heatmap-head">
+      <div class="heatmap-title-wrap">
+        <span class="heatmap-title">文件冲突热力图</span>
+        <span class="heatmap-count ${conflictCount > 0 ? "is-hot" : ""}">
+          ${conflictCount > 0 ? `${conflictCount} 个高风险重叠文件` : `${files.length} 个活跃改动文件`}
+        </span>
+      </div>
+      <span class="hint">并行 Worker 触碰同一核心文件时高亮预警，支持一键提醒主控 Agent</span>
+    </div>
+    <div class="heatmap-list">
+      ${topFiles
+        .map((f) => {
+          const sev = f.severity || "normal";
+          const pct = Math.min(100, Math.max(18, Math.round(((f.heat_score || 1) / maxHeat) * 100)));
+          const sevLabel = sev === "critical" ? "高冲突" : sev === "warning" ? "并行预警" : "独占";
+          const taskChips = (f.tasks || [])
+            .map(
+              (tk) =>
+                `<button type="button" class="heatmap-task-chip" data-hm-jump="${esc(tk.task_id)}" title="${esc(tk.title || tk.task_id)}">${esc(tk.task_id)}</button>`,
+            )
+            .join("");
+          const prChips = (f.open_prs || [])
+            .map((p) => `<span class="heatmap-pr-chip mono">${esc(p.task_id)}#${esc(p.pr_number)}</span>`)
+            .join("");
+          const agentNames = (f.agents || []).map((a) => agentShortName(a)).join(" · ");
+          const showNotify = sev === "critical" || sev === "warning";
+          const taskIdsCsv = (f.tasks || []).map((tk) => tk.task_id).join(",");
+          const prRefsCsv = (f.open_prs || []).map((p) => `${p.task_id} PR #${p.pr_number}`).join(",");
+          return `
+            <div class="heatmap-row is-sev-${esc(sev)}">
+              <div class="heatmap-file-col">
+                <span class="heatmap-sev-badge is-sev-${esc(sev)}">${esc(sevLabel)}</span>
+                <code class="heatmap-file-path" title="${esc(f.file)}">${esc(f.file)}</code>
+                <div class="heatmap-bar-track" title="热度评分 ${esc(f.heat_score)}">
+                  <div class="heatmap-bar-fill is-sev-${esc(sev)}" style="width:${pct}%"></div>
+                </div>
+              </div>
+              <div class="heatmap-meta-col">
+                <div class="heatmap-chips">${taskChips}${prChips}</div>
+                <span class="hint heatmap-agents" title="${esc((f.agents || []).join(", "))}">${esc(agentNames || "—")}</span>
+                ${
+                  showNotify
+                    ? `<button type="button" class="btn btn-sm heatmap-notify-btn"
+                         data-hm-notify="1"
+                         data-hm-file="${esc(f.file)}"
+                         data-hm-tasks="${esc(taskIdsCsv)}"
+                         data-hm-prs="${esc(prRefsCsv)}"
+                         data-hm-coord="${esc(f.coordinator_agent_id || "")}">⚡ 提醒主控</button>`
+                    : ""
+                }
+              </div>
+            </div>
+          `;
+        })
+        .join("")}
+    </div>
+  `;
+
+  if (host.dataset.lastHtml !== nextHtml) {
+    host.dataset.lastHtml = nextHtml;
+    host.innerHTML = nextHtml;
+  }
+  if (!host.dataset.hmBound) {
+    host.dataset.hmBound = "1";
+    host.addEventListener("click", async (e) => {
+      const jumpBtn = e.target.closest("[data-hm-jump]");
+      if (jumpBtn) {
+        const tid = jumpBtn.getAttribute("data-hm-jump");
+        if (tid) jumpToTask(tid);
+        return;
+      }
+      const notifyBtn = e.target.closest("[data-hm-notify]");
+      if (notifyBtn) {
+        const filePath = notifyBtn.getAttribute("data-hm-file") || "";
+        const taskIds = (notifyBtn.getAttribute("data-hm-tasks") || "").split(",").filter(Boolean);
+        const openPrs = (notifyBtn.getAttribute("data-hm-prs") || "").split(",").filter(Boolean);
+        const coord = notifyBtn.getAttribute("data-hm-coord") || "";
+        notifyBtn.disabled = true;
+        try {
+          await notifyConflictCoordinator({
+            filePath,
+            tasks: taskIds,
+            openPrs,
+            coordinatorAgentId: coord,
+          });
+        } catch (err) {
+          showConsoleToast(`提醒失败：${err.message || err}`, { isError: true });
+        } finally {
+          notifyBtn.disabled = false;
+        }
+      }
+    });
+  }
+}
+
 export function renderTasks(tasks) {
+  renderFileHeatmap(state.data?.file_heatmap || null);
   const base = tasks.filter(taskVisibleUnderFilters);
   renderTaskStatusPills(base);
 
@@ -576,12 +713,49 @@ export function closeDrawer() {
 
 export function initDrawer() {
   const closeBtn = document.getElementById("detail-close-btn");
+  if (els.taskDetailBody && !els.taskDetailBody.dataset.hitlBound) {
+    els.taskDetailBody.dataset.hitlBound = "1";
+    els.taskDetailBody.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-pr-action]");
+      if (!btn) return;
+      const bar = btn.closest(".pr-hitl-actions");
+      if (!bar) return;
+      const taskId = bar.getAttribute("data-pr-task") || "";
+      const prNumber = Number(bar.getAttribute("data-pr-num") || "0");
+      const prTitle = bar.getAttribute("data-pr-title") || "";
+      const mode = btn.getAttribute("data-pr-action") || "approve";
+      if (!taskId || !prNumber) return;
+      const taskObj = (state.data?.tasks || []).find((item) => item.task_id === taskId);
+      const prObj = (taskObj?.contributions || []).find((item) => Number(item.pr_number) === prNumber);
+      openPrActionModal({
+        taskId,
+        prNumber,
+        prTitle,
+        mode,
+        reviewSummary: prObj?.review_summary || null,
+      });
+    });
+  }
   const backdrop = document.getElementById("drawer-backdrop");
   if (closeBtn) closeBtn.addEventListener("click", closeDrawer);
   if (backdrop) backdrop.addEventListener("click", closeDrawer);
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && state.drawerOpen) closeDrawer();
   });
+  const tasksPmBtn = document.getElementById("tasks-postmortem-btn");
+  if (tasksPmBtn && !tasksPmBtn.dataset.bound) {
+    tasksPmBtn.dataset.bound = "1";
+    tasksPmBtn.addEventListener("click", () => {
+      openPostmortemModal({ channel: state.selectedChannel });
+    });
+  }
+  const detailPmBtn = document.getElementById("detail-postmortem-btn");
+  if (detailPmBtn && !detailPmBtn.dataset.bound) {
+    detailPmBtn.dataset.bound = "1";
+    detailPmBtn.addEventListener("click", () => {
+      openPostmortemModal({ taskId: state.selectedTaskId || "" });
+    });
+  }
   window.addEventListener("resize", syncBodyScrollLock);
   applyDrawerState();
 }
