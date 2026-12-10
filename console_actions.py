@@ -8,6 +8,7 @@ changes immediately.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -23,10 +24,63 @@ MAX_TEXT_LEN = 8000
 class ConsoleActionError(Exception):
     """Structured error mapped directly to an HTTP status + JSON error payload."""
 
-    def __init__(self, status_code: int, message: str) -> None:
+    def __init__(self, status_code: int, message: str, *, extra: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.message = message
+        self.extra = extra or {}
+
+
+_FAIL_TOKEN_RE = re.compile(r"\b(fail(?:ed|ure)?|error|err|broken|panic|timed?\s*out)\b|失败|报错|未通过", re.IGNORECASE)
+_ZERO_FAIL_RE = re.compile(r"\b0\s+(?:failed|failures|errors?)\b|0\s*(?:个)?失败", re.IGNORECASE)
+
+
+def _parse_json_str_list(raw: Any) -> list[str]:
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        return [str(x).strip() for x in raw if str(x).strip()]
+    try:
+        parsed = json.loads(str(raw))
+        if isinstance(parsed, list):
+            return [str(x).strip() for x in parsed if str(x).strip()]
+    except (ValueError, TypeError):
+        pass
+    return []
+
+
+def evaluate_pr_test_gate(tests_run: Any) -> dict[str, Any]:
+    """Evaluate PR test evidence (`tests_run`) for Merge Gate readiness."""
+    entries = _parse_json_str_list(tests_run)
+    if not entries:
+        return {
+            "status": "missing",
+            "test_count": 0,
+            "passing_count": 0,
+            "failing_entries": [],
+            "reason": "PR 尚未附带 tests_run 测试通过凭证。",
+        }
+    failing: list[str] = []
+    for entry in entries:
+        cleaned = _ZERO_FAIL_RE.sub("", entry)
+        if _FAIL_TOKEN_RE.search(cleaned):
+            failing.append(entry)
+    passing_count = len(entries) - len(failing)
+    if failing:
+        return {
+            "status": "failed",
+            "test_count": len(entries),
+            "passing_count": passing_count,
+            "failing_entries": failing,
+            "reason": f"PR 附带的测试记录包含 {len(failing)} 项失败：{failing[0][:120]}",
+        }
+    return {
+        "status": "passed",
+        "test_count": len(entries),
+        "passing_count": passing_count,
+        "failing_entries": [],
+        "reason": f"已附带 {len(entries)} 项测试通过凭证。",
+    }
 
 
 def _utc_now() -> datetime:
@@ -297,8 +351,10 @@ def merge_pr(
     pr_number: int,
     comment: str = "",
     reviewer_alias: str = DEFAULT_HUMAN_ALIAS,
+    require_tests: bool = True,
+    force: bool = False,
 ) -> dict[str, Any]:
-    """Merge an open/approved PR directly from the Dashboard and bump task version."""
+    """Merge an open/approved PR directly from the Dashboard with Merge Gate checks."""
     clean_task_id = str(task_id or "").strip()
     clean_comment = str(comment or "").strip()
     if not clean_task_id:
@@ -327,6 +383,23 @@ def merge_pr(
                 raise ConsoleActionError(409, f"PR #{pr_number} 已经合并")
             if cur_status == "closed":
                 raise ConsoleActionError(409, f"PR #{pr_number} 已关闭，无法合并")
+
+            test_gate = evaluate_pr_test_gate(pr_row["tests_run"] if "tests_run" in pr_row.keys() else "[]")
+            blocking_reasons: list[str] = []
+            if cur_status == "changes_requested":
+                blocking_reasons.append("PR 仍有未解决的 Request Changes 评审意见。")
+            if require_tests and test_gate["status"] != "passed":
+                blocking_reasons.append(test_gate["reason"])
+            if blocking_reasons and not force:
+                raise ConsoleActionError(
+                    409,
+                    f"Merge Gate 拦截：{' '.join(blocking_reasons)}（可先补充测试/修改后合并，或勾选强制合并）",
+                    extra={
+                        "gate_blocked": True,
+                        "blocking_reasons": blocking_reasons,
+                        "test_gate": test_gate,
+                    },
+                )
 
             _ensure_human_agent(conn, now=now, alias=reviewer_alias)
 
@@ -391,6 +464,8 @@ def merge_pr(
                         "pr_number": pr_number,
                         "merged_by": HUMAN_AGENT_ID,
                         "merge_commit_version": next_version,
+                        "forced": bool(force),
+                        "test_gate": test_gate["status"],
                     },
                     ensure_ascii=False,
                 ),
@@ -405,6 +480,8 @@ def merge_pr(
                 "status": "merged",
                 "merge_commit_version": next_version,
                 "merged_at": now,
+                "forced": bool(force),
+                "test_gate": test_gate,
             }
     finally:
         conn.close()
@@ -694,3 +771,90 @@ def kick_agent(
             }
     finally:
         conn.close()
+
+
+def notify_conflict_coordinator(
+    concord_dir: Path,
+    *,
+    file_path: str,
+    tasks: list[str] | None = None,
+    open_prs: list[str] | None = None,
+    recipient_agent_id: str | None = None,
+    note: str = "",
+    channel_id: str | None = None,
+    sender_alias: str = DEFAULT_HUMAN_ALIAS,
+) -> dict[str, Any]:
+    """Send a structured file-conflict warning steer message to the coordinator/lead agent."""
+    clean_file = str(file_path or "").strip()
+    if not clean_file:
+        raise ConsoleActionError(400, "缺少冲突文件路径 file_path")
+    clean_tasks = [str(t).strip() for t in (tasks or []) if str(t).strip()]
+    clean_prs = [str(p).strip() for p in (open_prs or []) if str(p).strip()]
+    clean_note = str(note or "").strip()
+
+    resolved_recipient = str(recipient_agent_id or "").strip()
+    resolved_task_id = clean_tasks[0] if clean_tasks else None
+    resolved_channel = str(channel_id or "").strip() or None
+
+    if not resolved_recipient:
+        conn = _open_rw(concord_dir)
+        try:
+            if clean_tasks and _table_exists(conn, "tasks"):
+                placeholders = ", ".join("?" for _ in clean_tasks)
+                t_cols = _table_columns(conn, "tasks")
+                sel = "task_id, agent_id, assigned_agent_id" + (", channel_id" if "channel_id" in t_cols else "")
+                rows = conn.execute(
+                    f"SELECT {sel} FROM tasks WHERE task_id IN ({placeholders})",
+                    clean_tasks,
+                ).fetchall()
+                for r in rows:
+                    cand = (r["assigned_agent_id"] if "assigned_agent_id" in r.keys() else None) or r["agent_id"]
+                    if cand and str(cand).strip() != HUMAN_AGENT_ID:
+                        resolved_recipient = str(cand).strip()
+                        if not resolved_channel and "channel_id" in r.keys() and r["channel_id"]:
+                            resolved_channel = str(r["channel_id"])
+                        break
+            if not resolved_recipient and _table_exists(conn, "agents"):
+                a_cols = _table_columns(conn, "agents")
+                where = "WHERE agent_id != ?"
+                params: list[Any] = [HUMAN_AGENT_ID]
+                if "archived_at" in a_cols:
+                    where += " AND archived_at IS NULL"
+                if "left_at" in a_cols:
+                    where += " AND left_at IS NULL"
+                arow = conn.execute(
+                    f"SELECT agent_id FROM agents {where} ORDER BY last_seen DESC LIMIT 1",
+                    params,
+                ).fetchone()
+                if arow:
+                    resolved_recipient = str(arow["agent_id"])
+        finally:
+            conn.close()
+
+    if not resolved_recipient:
+        raise ConsoleActionError(404, "未找到可提醒的主控 Agent，请手动指定接收者")
+
+    lines = [
+        f"[文件冲突预警] 多个并行任务/PR 正在同时修改核心文件 `{clean_file}`：",
+    ]
+    if clean_tasks:
+        lines.append(f"- 涉及任务：{', '.join(clean_tasks)}")
+    if clean_prs:
+        lines.append(f"- 涉及开放 PR：{', '.join(clean_prs)}")
+    if clean_note:
+        lines.append(f"- 补充说明：{clean_note}")
+    lines.append("请主控 Agent 协调修改顺序或拆分接口边界，避免并行改崩同一模块。")
+    content = "\n".join(lines)
+
+    res = steer_agent(
+        concord_dir,
+        recipient_agent_id=resolved_recipient,
+        content=content,
+        task_id=resolved_task_id,
+        channel_id=resolved_channel,
+        expects_reply=False,
+        sender_alias=sender_alias,
+    )
+    res["action"] = "conflict_notify"
+    res["file_path"] = clean_file
+    return res
