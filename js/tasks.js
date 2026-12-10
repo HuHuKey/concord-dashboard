@@ -1,6 +1,7 @@
 // Task status badges, task table view, task detail context (with GitHub PR-style collaboration), and global slide-over drawer.
 import { actions } from "./actions.js";
 import { renderParagraphs } from "./markdown.js";
+import { openPrActionModal } from "./console-actions.js";
 import { els, matchesFilter, state } from "./state.js";
 import {
   agentIconHtml,
@@ -225,7 +226,7 @@ function renderCollaboratorsSection(task) {
   `;
 }
 
-function renderPrCard(pr) {
+function renderPrCard(pr, taskId) {
   const statusMeta = PR_STATUS_META[pr.status] || { cls: "is-pr-open", label: pr.status || "open", icon: "●" };
   const summary = pr.review_summary || {};
   const approvedBy = summary.approved_by || [];
@@ -327,6 +328,15 @@ function renderPrCard(pr) {
         ${(pr.known_risks || []).length ? `<div class="pr-field"><div class="pr-sub-label">已知风险</div>${renderBullets(pr.known_risks)}</div>` : ""}
       </div>
       ${reviewsHtml}
+      ${
+        !["merged", "closed"].includes(pr.status)
+          ? `<div class="pr-hitl-actions" data-pr-task="${esc(taskId)}" data-pr-num="${esc(pr.pr_number)}" data-pr-title="${esc(pr.title || "")}">
+               <button type="button" class="btn btn-sm pr-act-approve" data-pr-action="approve">✓ Approve</button>
+               <button type="button" class="btn btn-sm pr-act-changes" data-pr-action="request_changes">✕ Request Changes</button>
+               <button type="button" class="btn btn-sm btn-primary pr-act-merge" data-pr-action="merge">⛙ Merge</button>
+             </div>`
+          : ""
+      }
     </article>
   `;
 }
@@ -353,7 +363,7 @@ function renderContributionsSection(task) {
         <span class="mono hint">${esc(statsText)}</span>
       </div>
       <div class="pr-list">
-        ${prs.map(renderPrCard).join("")}
+        ${prs.map((p) => renderPrCard(p, task.task_id)).join("")}
       </div>
     </div>
   `;
@@ -576,6 +586,21 @@ export function closeDrawer() {
 
 export function initDrawer() {
   const closeBtn = document.getElementById("detail-close-btn");
+  if (els.taskDetailBody && !els.taskDetailBody.dataset.hitlBound) {
+    els.taskDetailBody.dataset.hitlBound = "1";
+    els.taskDetailBody.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-pr-action]");
+      if (!btn) return;
+      const bar = btn.closest(".pr-hitl-actions");
+      if (!bar) return;
+      const taskId = bar.getAttribute("data-pr-task") || "";
+      const prNumber = Number(bar.getAttribute("data-pr-num") || "0");
+      const prTitle = bar.getAttribute("data-pr-title") || "";
+      const mode = btn.getAttribute("data-pr-action") || "approve";
+      if (!taskId || !prNumber) return;
+      openPrActionModal({ taskId, prNumber, prTitle, mode });
+    });
+  }
   const backdrop = document.getElementById("drawer-backdrop");
   if (closeBtn) closeBtn.addEventListener("click", closeDrawer);
   if (backdrop) backdrop.addEventListener("click", closeDrawer);
