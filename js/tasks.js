@@ -247,7 +247,7 @@ function prSummaryPillHtml(task) {
   );
 }
 
-function collaboratorStackHtml(task) {
+export function collaboratorStackHtml(task) {
   const owner = task.assigned_agent_id || task.agent_id || "";
   const collabs = (task.collaborators || []).filter((c) => c.agent_id && c.agent_id !== owner);
   if (!collabs.length) return "";
