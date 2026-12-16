@@ -97,15 +97,6 @@
     </div>
     <div class="topbar-right">
       <button id="clear-agent-btn" class="clear-pill hidden" type="button">清除筛选</button>
-      <button id="open-composer-btn" class="btn btn-sm composer-jump-btn" type="button" title="打开多智能体模板编排工作台">
-        <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="2" y="2" width="5" height="5" rx="1.2"></rect>
-          <rect x="9" y="2" width="5" height="5" rx="1.2"></rect>
-          <rect x="2" y="9" width="5" height="5" rx="1.2"></rect>
-          <path d="M11.5 9.5v4M9.5 11.5h4"></path>
-        </svg>
-        <span>模板编排</span>
-      </button>
       <div class="theme-seg" id="theme-seg" role="group" aria-label="日夜间模式">
         <button type="button" class="theme-btn" data-theme-pref="system" title="跟随系统" aria-label="跟随系统" aria-pressed="false">
           <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -228,28 +219,187 @@
     </aside>
 
     <section class="stage">
-      <div class="kpi-strip" id="kpi-strip"></div>
+      <div class="stage-nav-bar" id="stage-nav-bar">
+        <nav class="tabs" role="tablist" aria-label="主工作区导航">
+          <button class="tab active" data-tab="tasks" role="tab" aria-selected="true" type="button">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.5 8.2l3 3 8-8"></path>
+              <path d="M13.5 8.5V13a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1H9"></path>
+            </svg>
+            <span>任务与动态</span>
+            <span class="tab-count mono" id="tab-tasks-count">0</span>
+          </button>
+          <button class="tab" data-tab="interactions" role="tab" aria-selected="false" type="button">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M13.5 10a1.5 1.5 0 0 1-1.5 1.5H5.5L2.5 14V4a1.5 1.5 0 0 1 1.5-1.5h8A1.5 1.5 0 0 1 13.5 4v6Z"></path>
+            </svg>
+            <span>Agent 交互</span>
+            <span class="tab-count mono" id="tab-messages-count">0</span>
+          </button>
+          <button class="tab" data-tab="composer" role="tab" aria-selected="false" type="button">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="2" width="5" height="5" rx="1.2"></rect>
+              <rect x="9" y="2" width="5" height="5" rx="1.2"></rect>
+              <rect x="2" y="9" width="5" height="5" rx="1.2"></rect>
+              <rect x="9" y="9" width="5" height="5" rx="1.2"></rect>
+            </svg>
+            <span>模板编排</span>
+            <span class="tab-count mono" id="tab-composer-count">8</span>
+          </button>
+        </nav>
 
-      <nav class="tabs" role="tablist" aria-label="视图切换">
-        <button class="tab active" data-tab="interactions" role="tab" aria-selected="true" type="button">
-          Agent 交互 <span class="tab-count mono" id="tab-messages-count">0</span>
-        </button>
-        <button class="tab" data-tab="timeline" role="tab" aria-selected="false" type="button">
-          活动流 <span class="tab-count mono" id="tab-events-count">0</span>
-        </button>
-        <button class="tab" data-tab="tasks" role="tab" aria-selected="false" type="button">
-          任务与交接 <span class="tab-count mono" id="tab-tasks-count">0</span>
-        </button>
-        <button class="tab" data-tab="composer" role="tab" aria-selected="false" type="button">
-          模板编排 <span class="tab-count mono" id="tab-composer-count">8</span>
-        </button>
-      </nav>
+        <div class="stage-nav-actions">
+          <button id="nav-overlap-btn" class="btn btn-sm btn-danger-soft hidden" type="button" title="点击定位并展开文件冲突热力图">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M7.13 2.5a1 1 0 0 1 1.74 0l5.2 9A1 1 0 0 1 13.2 13H2.8a1 1 0 0 1-.87-1.5l5.2-9Z"></path>
+              <path d="M8 6v3"></path>
+              <circle cx="8" cy="11" r="0.6" fill="currentColor" stroke="none"></circle>
+            </svg>
+            <span id="nav-overlap-label">0 处文件重叠</span>
+          </button>
 
-      <div id="view-interactions" class="tab-panel active">
+          <div class="workspace-menu-wrap" id="workspace-tools-wrap">
+            <button id="workspace-tools-btn" class="btn btn-sm" type="button" aria-haspopup="menu" aria-expanded="false">
+              <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 14V9M3 6V2M8 14V8M8 5V2M13 14v-3M13 8V2"></path>
+                <path d="M1.5 9h3M6.5 5h3M11.5 11h3"></path>
+              </svg>
+              <span class="nav-action-label">视图与工具</span>
+              <svg class="menu-chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 6l4 4 4-4"></path>
+              </svg>
+            </button>
+            <div id="workspace-tools-menu" class="workspace-popover hidden" role="menu">
+              <div class="workspace-popover-section">模块折叠控制</div>
+              <button type="button" class="workspace-popover-item" id="menu-toggle-heatmap" role="menuitem">
+                <span class="workspace-popover-left">
+                  <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M7.13 2.5a1 1 0 0 1 1.74 0l5.2 9A1 1 0 0 1 13.2 13H2.8a1 1 0 0 1-.87-1.5l5.2-9Z"></path>
+                  </svg>
+                  <span>展开文件冲突热力图</span>
+                </span>
+                <span class="mini-switch" id="sw-heatmap" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="workspace-popover-item" id="menu-toggle-topology" role="menuitem">
+                <span class="workspace-popover-left">
+                  <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="4" cy="4" r="2"></circle>
+                    <circle cx="12" cy="4" r="2"></circle>
+                    <circle cx="8" cy="12" r="2"></circle>
+                    <path d="M6 4h4M5 5.8l2.2 4.4M11 5.8L8.8 10.2"></path>
+                  </svg>
+                  <span>展开协作交互拓扑</span>
+                </span>
+                <span class="mini-switch" id="sw-topology" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="workspace-popover-item" id="menu-toggle-hints" role="menuitem">
+                <span class="workspace-popover-left">
+                  <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="8" cy="8" r="6"></circle>
+                    <path d="M8 7.5v3.5"></path>
+                    <circle cx="8" cy="5.2" r="0.6" fill="currentColor" stroke="none"></circle>
+                  </svg>
+                  <span>显示操作提示条</span>
+                </span>
+                <span class="mini-switch" id="sw-hints" aria-hidden="true"></span>
+              </button>
+              <div class="workspace-popover-divider"></div>
+              <div class="workspace-popover-section">快捷分析</div>
+              <button type="button" class="workspace-popover-item" id="menu-open-postmortem" role="menuitem">
+                <span class="workspace-popover-left">
+                  <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 13.5V6.5M8 13.5V2.5M4 13.5V9.5"></path>
+                  </svg>
+                  <span>协作复盘报告</span>
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <button id="tasks-postmortem-btn" class="btn btn-sm btn-primary-soft tasks-pm-btn" type="button" title="生成并导出协作复盘报告与瓶颈统计">
+            <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 13.5V6.5M8 13.5V2.5M4 13.5V9.5"></path>
+            </svg>
+            <span class="nav-action-label">协作复盘</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="view-tasks" class="tab-panel active">
+        <div class="panel tasks-panel">
+          <div class="panel-head tasks-panel-head">
+            <div class="panel-head-title-group">
+              <h2>任务与动态</h2>
+              <span class="title-metric-inline" id="tasks-summary-meta"></span>
+            </div>
+
+            <div class="seg tasks-subview-seg" id="tasks-subview-seg" role="group" aria-label="任务视图切换">
+              <button type="button" data-subview="board" class="active">任务看板</button>
+              <button type="button" data-subview="activity">实时活动流 <span class="subview-count mono" id="tab-events-count">0</span></button>
+            </div>
+
+            <div class="tasks-toolbar-controls" id="tasks-board-controls">
+              <div class="filter-pills" id="task-status-filters" role="group" aria-label="任务状态筛选"></div>
+              <button id="toggle-tasks-hint-btn" class="btn btn-sm btn-ghost icon-only-btn" type="button" title="显示/隐藏操作提示" aria-label="显示或隐藏操作提示">
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="8" cy="8" r="6"></circle>
+                  <path d="M8 7.5v3.5"></path>
+                  <circle cx="8" cy="5.2" r="0.6" fill="currentColor" stroke="none"></circle>
+                </svg>
+              </button>
+            </div>
+
+            <div class="tasks-toolbar-controls hidden" id="tasks-activity-controls">
+              <div class="filter-pills" id="activity-filters">
+                <button type="button" class="pill active" data-kind="all">全部</button>
+                <button type="button" class="pill" data-kind="claim">认领</button>
+                <button type="button" class="pill" data-kind="handoff">交接 / 审查</button>
+                <button type="button" class="pill" data-kind="update">进度更新</button>
+              </div>
+              <div class="head-actions timeline-actions">
+                <div class="seg" id="timeline-view-seg" role="group" aria-label="活动流视图">
+                  <button type="button" data-view="time" class="active">按时间</button>
+                  <button type="button" data-view="task">按任务</button>
+                </div>
+                <div class="seg hidden" id="timeline-task-sort-seg" role="group" aria-label="任务开始时间排序">
+                  <button type="button" data-sort="desc" class="active" title="按任务开始时间从新到旧">新→旧</button>
+                  <button type="button" data-sort="asc" title="按任务开始时间从旧到新">旧→新</button>
+                </div>
+                <button id="timeline-toggle-all-btn" class="btn btn-sm btn-ghost hidden" type="button">全部收起</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="tasks-hint-bar" class="workspace-hint-bar hidden">
+            <span class="workspace-hint-text">
+              <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="8" cy="8" r="6"></circle>
+                <path d="M8 7.5v3.5"></path>
+                <circle cx="8" cy="5.2" r="0.6" fill="currentColor" stroke="none"></circle>
+              </svg>
+              <span>点击任意任务行可在右侧抽屉查看 Handoff、变更文件、测试与风险详情；顶部「实时活动流」可切换至按时间审计日志。</span>
+            </span>
+            <button type="button" class="btn btn-sm btn-ghost" id="close-tasks-hint-btn">知道了</button>
+          </div>
+
+          <div id="tasks-board-pane">
+            <div id="file-heatmap-panel" class="file-heatmap-panel hidden"></div>
+            <div id="tasks-table-wrap" class="table-wrap"></div>
+          </div>
+
+          <div id="tasks-activity-pane" class="hidden">
+            <div id="timeline-list" class="activity-stream"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="view-interactions" class="tab-panel">
         <div class="panel" id="topology-panel">
           <div class="panel-head">
-            <h2>协作交互拓扑</h2>
-            <span class="graph-summary" id="graph-summary"></span>
+            <div class="panel-head-title-group">
+              <h2>协作交互拓扑</h2>
+              <span class="graph-summary" id="graph-summary"></span>
+            </div>
             <div class="head-actions">
               <div class="graph-controls" id="graph-controls">
                 <span class="graph-control-label">窗口</span>
@@ -305,8 +455,11 @@
 
         <div class="panel thread-panel">
           <div class="panel-head">
-            <h2>跨端消息线程</h2>
-            <span class="hint" id="thread-subtitle">最新在底部 · 上翻加载更早记录</span>
+            <div class="panel-head-title-group">
+              <h2>跨端消息线程</h2>
+              <span class="title-metric-inline" id="interactions-summary-meta"></span>
+            </div>
+            <span class="hint thread-hint-inline" id="thread-subtitle">最新在底部 · 上翻加载更早记录</span>
             <div class="thread-sort">
               <div class="seg" id="thread-order-seg">
                 <button type="button" data-order="asc" class="active">旧 → 新</button>
@@ -324,45 +477,6 @@
         </div>
       </div>
 
-      <div id="view-timeline" class="tab-panel">
-        <div class="panel" id="timeline-panel">
-          <div class="panel-head">
-            <h2>实时活动流</h2>
-            <div class="filter-pills" id="activity-filters">
-              <button type="button" class="pill active" data-kind="all">全部</button>
-              <button type="button" class="pill" data-kind="claim">认领</button>
-              <button type="button" class="pill" data-kind="handoff">交接 / 审查</button>
-              <button type="button" class="pill" data-kind="update">进度更新</button>
-            </div>
-            <div class="head-actions timeline-actions">
-              <div class="seg" id="timeline-view-seg" role="group" aria-label="活动流视图">
-                <button type="button" data-view="time" class="active">按时间</button>
-                <button type="button" data-view="task">按任务</button>
-              </div>
-              <div class="seg hidden" id="timeline-task-sort-seg" role="group" aria-label="任务开始时间排序">
-                <button type="button" data-sort="desc" class="active" title="按任务开始时间从新到旧">开始 新→旧</button>
-                <button type="button" data-sort="asc" title="按任务开始时间从旧到新">旧→新</button>
-              </div>
-              <button id="timeline-toggle-all-btn" class="btn btn-sm btn-ghost hidden" type="button">全部收起</button>
-            </div>
-          </div>
-          <div id="timeline-list" class="activity-stream"></div>
-        </div>
-      </div>
-
-      <div id="view-tasks" class="tab-panel">
-        <div class="panel tasks-panel">
-          <div class="panel-head">
-            <h2>Tasks</h2>
-            <div class="filter-pills" id="task-status-filters" role="group" aria-label="任务状态筛选"></div>
-            <span class="hint tasks-hint">点击任务查看 Handoff、变更文件、测试与风险详情</span>
-            <button id="tasks-postmortem-btn" class="btn btn-sm tasks-pm-btn" type="button" title="生成并导出协作复盘报告与瓶颈统计">📊 协作复盘</button>
-          </div>
-          <div id="file-heatmap-panel" class="file-heatmap-panel hidden"></div>
-          <div id="tasks-table-wrap" class="table-wrap"></div>
-        </div>
-      </div>
-
       <div id="view-composer" class="tab-panel">
         <div id="composer-root" class="composer-root"></div>
       </div>
@@ -375,8 +489,14 @@
       <h2 id="detail-title">Task Context</h2>
       <span class="mono hint" id="detail-subtitle">请选择任务</span>
       <div class="drawer-head-actions">
-        <button id="detail-postmortem-btn" class="btn btn-sm" type="button" title="查看当前任务的协作复盘与瓶颈统计">📊 复盘报告</button>
-        <button id="detail-close-btn" class="btn btn-sm btn-ghost" type="button" aria-label="关闭任务详情">× 关闭</button>
+        <button id="detail-postmortem-btn" class="btn btn-sm" type="button" title="查看当前任务的协作复盘与瓶颈统计">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 13.5V6.5M8 13.5V2.5M4 13.5V9.5"></path></svg>
+          <span>复盘报告</span>
+        </button>
+        <button id="detail-close-btn" class="btn btn-sm btn-ghost" type="button" aria-label="关闭任务详情">
+          <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"></path></svg>
+          <span>关闭</span>
+        </button>
       </div>
     </div>
     <div id="task-detail" class="task-detail"></div>
