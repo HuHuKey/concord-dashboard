@@ -3,7 +3,7 @@
 // and never optimistically marks sessions synced after steer hot-push.
 
 import { state } from "./state.js";
-import { esc, fmtAgo, fmtFullTime } from "./utils.js";
+import { esc, fmtRelativeTime as fmtAgo, fmtFull as fmtFullTime } from "./utils.js";
 import { copyTextToClipboard } from "./composer.js";
 import { openConfirmModal, showConsoleToast } from "./console-actions.js";
 import {
