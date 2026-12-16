@@ -287,6 +287,41 @@ def _list_agent_sessions(
                 }
             )
 
+    if not by_session and _table_exists(conn, "agent_endpoints"):
+        cols = _table_columns(conn, "agent_endpoints")
+        has_project = "project" in cols
+        has_provider = "provider" in cols
+        has_updated = "updated_at" in cols
+        has_status = "status" in cols
+        select_cols = ["agent_id"]
+        if has_provider:
+            select_cols.append("provider")
+        if has_updated:
+            select_cols.append("updated_at")
+        where_parts = ["agent_id = ?"]
+        params_ep: list[Any] = [clean_agent]
+        if has_project:
+            where_parts.append("project = ?")
+            params_ep.append(project)
+        if has_status:
+            where_parts.append("status = 'connected'")
+        ep_row = conn.execute(
+            f"SELECT {', '.join(select_cols)} FROM agent_endpoints WHERE {' AND '.join(where_parts)} LIMIT 1",
+            tuple(params_ep),
+        ).fetchone()
+        if ep_row is not None:
+            fallback_sid = f"agent:{clean_agent}"
+            by_session[fallback_sid] = {
+                "session_id": fallback_sid,
+                "provider": str(ep_row["provider"] or "") if has_provider else "",
+                "bound_updated_at": str(ep_row["updated_at"] or "") if has_updated else None,
+                "last_injected_sha256": "",
+                "last_trigger": None,
+                "last_transcript_bytes": None,
+                "turns_since_inject": 0,
+                "last_injected_at": None,
+            }
+
     result: list[dict[str, Any]] = []
     for entry in by_session.values():
         last_sha = str(entry.get("last_injected_sha256") or "")
