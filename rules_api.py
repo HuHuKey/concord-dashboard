@@ -322,6 +322,16 @@ def _list_agent_sessions(
                 "last_injected_at": None,
             }
 
+    has_real_session = any(
+        not sid.startswith("mcp:") and not sid.startswith("agent:") for sid in by_session
+    )
+    if has_real_session:
+        by_session = {
+            sid: entry
+            for sid, entry in by_session.items()
+            if not sid.startswith("mcp:") and not sid.startswith("agent:")
+        }
+
     result: list[dict[str, Any]] = []
     for entry in by_session.values():
         last_sha = str(entry.get("last_injected_sha256") or "")
