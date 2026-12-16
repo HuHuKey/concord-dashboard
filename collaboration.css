@@ -1167,3 +1167,29 @@
 .pm-table tr:last-child td { border-bottom: none; }
 .pm-agent-name { font-weight: 600; }
 .pm-files-cell code { font-size: 11px; padding: 1px 4px; border-radius: 4px; background: color-mix(in srgb, var(--fg, #888) 8%, transparent); }
+
+/* Activity stream task-group header collaborator avatars */
+.stream-task-collabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.stream-task-collabs .collab-mini-avatar {
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+}
+
+.stream-task-collabs .collab-mini-avatar .agent-icon {
+  width: 11px;
+  height: 11px;
+}
+
+.stream-task-collab-count {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}

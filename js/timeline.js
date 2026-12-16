@@ -1,7 +1,7 @@
 // Activity timeline stream: chronological date view, task-grouped lifecycle view, and overlap inspection.
 import { actions } from "./actions.js";
 import { GROUP_CHEVRON_SVG, els, matchesFilter, state, writeJson, writeText } from "./state.js";
-import { statusPillHtml } from "./tasks.js";
+import { collaboratorStackHtml, statusPillHtml } from "./tasks.js";
 import {
   agentIconHtml,
   agentShortName,
@@ -323,6 +323,13 @@ export function renderTimeline(events) {
       const isUnassigned = g.key === "__unassigned__";
       const title = isUnassigned ? "未关联任务事件" : t?.title || g.key;
       const owner = t ? t.assigned_agent_id || t.agent_id || "" : actorMap.get(g.key) || "";
+      const collabs = t ? (t.collaborators || []).filter((c) => c.agent_id && c.agent_id !== owner) : [];
+      const collabStack = t ? collaboratorStackHtml(t) : "";
+      const collabHtml = collabStack
+        ? '<span class="stream-task-collabs">' +
+          collabStack +
+          '<span class="stream-task-collab-count">+' + collabs.length + " 协作</span></span>"
+        : "";
       const statusHtml = isUnassigned
         ? '<span class="status-pill is-other"><span class="status-dot"></span>未关联</span>'
         : t
@@ -345,6 +352,7 @@ export function renderTimeline(events) {
         (owner
           ? '<span class="stream-task-owner" title="' + esc(owner) + '">' + agentIconHtml(owner) + "<span>" + esc(agentShortName(owner)) + "</span></span>"
           : "") +
+        collabHtml +
         "</span></span></span>" +
         '<span class="stream-task-head-right">' +
         '<span class="stream-task-start mono" title="开始时间: ' + esc(fmtFull(g.startIso)) + '">' + esc(startLabel) + "</span>" +
