@@ -1,6 +1,7 @@
 // Agents sidebar (DOM pooling, collapse, tooltips) and Alerts panel.
 import { actions } from "./actions.js";
 import { openConfirmModal, openSteerModal, postConsoleAction, showConsoleToast } from "./console-actions.js";
+import { openAgentRulesDrawer } from "./rules-panel.js";
 import { GROUP_CHEVRON_SVG, els, matchesFilter, readFlag, state, syncUrlParams, writeFlag, writeText } from "./state.js";
 import {
   agentAvatarClass,
@@ -76,6 +77,7 @@ function renderAgentCard(agent, opts = {}) {
         ${
           agent.liveness !== "archived"
             ? `<span class="agent-quick-actions">
+                 <span role="button" tabindex="0" class="agent-qact is-rules" data-rules-agent="${esc(agent.agent_id)}" data-rules-alias="${esc(alias || shortId)}" title="配置该工位的持久化专属规则与角色模板">规则</span>
                  <span role="button" tabindex="0" class="agent-qact is-steer" data-steer-agent="${esc(agent.agent_id)}" data-steer-alias="${esc(alias || shortId)}" title="向该智能体发送 Prompt / Steer 纠偏指令">纠偏</span>
                  <span role="button" tabindex="0" class="agent-qact is-kick" data-kick-agent="${esc(agent.agent_id)}" data-kick-alias="${esc(alias || shortId)}" title="踢出并归档该失联/卡住会话">踢出</span>
                </span>`
@@ -190,6 +192,7 @@ function syncAgentCard(card, agent, opts = {}) {
         qa = document.createElement("span");
         qa.className = "agent-quick-actions";
         qa.innerHTML =
+          `<span role="button" tabindex="0" class="agent-qact is-rules" data-rules-agent="${esc(agent.agent_id)}" data-rules-alias="${esc(alias || shortId)}" title="配置该工位的持久化专属规则与角色模板">规则</span>` +
           `<span role="button" tabindex="0" class="agent-qact is-steer" data-steer-agent="${esc(agent.agent_id)}" data-steer-alias="${esc(alias || shortId)}" title="向该智能体发送 Prompt / Steer 纠偏指令">纠偏</span>` +
           `<span role="button" tabindex="0" class="agent-qact is-kick" data-kick-agent="${esc(agent.agent_id)}" data-kick-alias="${esc(alias || shortId)}" title="踢出并归档该失联/卡住会话">踢出</span>`;
         bodyEl.appendChild(qa);
@@ -317,6 +320,16 @@ function bindAgentListEvents() {
         }
       }
       if (state.data) renderAgents(state.data.agents || []);
+      return;
+    }
+    const rulesBtn = e.target.closest("[data-rules-agent]");
+    if (rulesBtn) {
+      e.stopPropagation();
+      const agentId = rulesBtn.getAttribute("data-rules-agent") || "";
+      const alias = rulesBtn.getAttribute("data-rules-alias") || "";
+      if (agentId) {
+        openAgentRulesDrawer({ agentId, alias });
+      }
       return;
     }
     const steerBtn = e.target.closest("[data-steer-agent]");

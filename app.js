@@ -7,6 +7,7 @@ import { initAlertsCollapse, initSidebar, refreshTooltipAfterRender, renderAgent
 import { els, state, syncUrlParams, writeFlag, writeText } from "./js/state.js";
 import { disconnectStream, fetchState, fetchWorkspaces, flushHiddenRefresh, reconnectStream, setupPolling } from "./js/stream.js";
 import { closeDrawer, initDrawer, jumpToTask, openDrawer, renderTasks } from "./js/tasks.js";
+import { initAgentRulesDrawer } from "./js/rules-panel.js";
 import { initTheme } from "./js/theme.js";
 import { initTimelineControls, renderTimeline } from "./js/timeline.js";
 import { esc, fmtTime } from "./js/utils.js";
@@ -609,6 +610,7 @@ initGraphSummary();
 initThreadSort();
 initTimelineControls();
 initDrawer();
+initAgentRulesDrawer();
 initComposer();
 initSearchShortcut();
 initGlobalEvents();

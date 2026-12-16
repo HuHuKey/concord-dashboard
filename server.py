@@ -20,7 +20,7 @@ import struct
 import threading
 import time
 from typing import Any
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, unquote, urlencode, urlparse
 
 from console_actions import (
     ConsoleActionError,
@@ -43,6 +43,15 @@ from auth import (
     resolve_auth_config,
     sanitize_next_path,
     strip_token_from_path,
+)
+from rules_api import (
+    delete_agent_rule,
+    delete_role_rule,
+    get_agent_rule,
+    list_role_rules,
+    push_agent_rule,
+    upsert_agent_rule,
+    upsert_role_rule,
 )
 
 
@@ -1695,7 +1704,7 @@ def make_handler(
             # Write endpoints never accept credentials from the URL: query
             # tokens leak into logs/history/Referer, so they are header or
             # cookie only.
-            allow_query_token = is_api and not parsed.path.startswith("/api/actions/")
+            allow_query_token = is_api and self.command == "GET" and not parsed.path.startswith("/api/actions/")
             if not is_api and query_token and effective_auth.verify_token(query_token):
                 clean_target = strip_token_from_path(self.path)
                 self._send_redirect(
@@ -1815,6 +1824,27 @@ def make_handler(
                 except Exception as exc:  # pragma: no cover
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
                 return
+            if parsed.path == "/api/role-rules":
+                try:
+                    _, ws_path = registry.resolve(req_workspace)
+                    self._send_json(HTTPStatus.OK, list_role_rules(ws_path))
+                except ConsoleActionError as exc:
+                    self._send_json(exc.status_code, {"ok": False, "error": exc.message})
+                except Exception as exc:  # pragma: no cover
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+                return
+            if parsed.path.startswith("/api/agent-rules/"):
+                raw_agent_id = parsed.path[len("/api/agent-rules/") :]
+                if raw_agent_id and "/" not in raw_agent_id:
+                    try:
+                        _, ws_path = registry.resolve(req_workspace)
+                        agent_id = unquote(raw_agent_id)
+                        self._send_json(HTTPStatus.OK, get_agent_rule(ws_path, agent_id=agent_id))
+                    except ConsoleActionError as exc:
+                        self._send_json(exc.status_code, {"ok": False, "error": exc.message})
+                    except Exception as exc:  # pragma: no cover
+                        self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+                    return
             if parsed.path == "/api/templates":
                 try:
                     _, ws_path = registry.resolve(req_workspace)
@@ -1858,6 +1888,7 @@ def make_handler(
                 "/style.css": ("style.css", "text/css; charset=utf-8"),
                 "/composer.css": ("composer.css", "text/css; charset=utf-8"),
                 "/collaboration.css": ("collaboration.css", "text/css; charset=utf-8"),
+                "/rules.css": ("rules.css", "text/css; charset=utf-8"),
                 "/app.js": ("app.js", "application/javascript; charset=utf-8"),
             }
             target = file_map.get(parsed.path)
@@ -1945,7 +1976,144 @@ def make_handler(
                     return
                 self._handle_console_action(parsed.path, qs)
                 return
+            if parsed.path.startswith("/api/agent-rules/") and parsed.path.endswith("/push"):
+                qs = parse_qs(parsed.query)
+                if not self._require_auth_or_respond(parsed, qs):
+                    return
+                raw_agent_id = parsed.path[len("/api/agent-rules/") : -len("/push")]
+                if raw_agent_id and "/" not in raw_agent_id:
+                    self._handle_agent_rule_push(unquote(raw_agent_id), qs)
+                    return
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+        def do_PUT(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            qs = parse_qs(parsed.query)
+            if not self._require_auth_or_respond(parsed, qs):
+                return
+            if parsed.path == "/api/role-rules" or parsed.path.startswith("/api/role-rules/"):
+                path_role = ""
+                if parsed.path.startswith("/api/role-rules/"):
+                    path_role = unquote(parsed.path[len("/api/role-rules/") :])
+                    if not path_role or "/" in path_role:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
+                        return
+                self._handle_role_rule_put(path_role, qs)
+                return
+            if parsed.path.startswith("/api/agent-rules/"):
+                raw_agent_id = parsed.path[len("/api/agent-rules/") :]
+                if raw_agent_id and "/" not in raw_agent_id:
+                    self._handle_agent_rule_put(unquote(raw_agent_id), qs)
+                    return
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
+
+        def do_DELETE(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            qs = parse_qs(parsed.query)
+            if not self._require_auth_or_respond(parsed, qs):
+                return
+            if parsed.path == "/api/role-rules" or parsed.path.startswith("/api/role-rules/"):
+                path_role = ""
+                if parsed.path.startswith("/api/role-rules/"):
+                    path_role = unquote(parsed.path[len("/api/role-rules/") :])
+                    if not path_role or "/" in path_role:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
+                        return
+                self._handle_role_rule_delete(path_role, qs)
+                return
+            if parsed.path.startswith("/api/agent-rules/"):
+                raw_agent_id = parsed.path[len("/api/agent-rules/") :]
+                if raw_agent_id and "/" not in raw_agent_id:
+                    self._handle_agent_rule_delete(unquote(raw_agent_id), qs)
+                    return
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
+
+        def _handle_role_rule_put(self, path_role: str, qs: dict[str, list[str]]) -> None:
+            try:
+                body = self._read_json_body()
+                req_workspace = str(body.get("workspace") or "").strip() or (qs.get("workspace", [None])[0])
+                _, ws_path = registry.resolve(req_workspace)
+                role_key = path_role or str(body.get("role_key") or "")
+                result = upsert_role_rule(
+                    ws_path,
+                    role_key=role_key,
+                    content=str(body.get("content") or ""),
+                )
+                self._send_json(HTTPStatus.OK, result)
+            except ConsoleActionError as exc:
+                self._send_json(exc.status_code, {"ok": False, "error": exc.message})
+            except Exception as exc:  # pragma: no cover
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+
+        def _handle_role_rule_delete(self, path_role: str, qs: dict[str, list[str]]) -> None:
+            try:
+                body: dict[str, Any] = {}
+                if int(self.headers.get("Content-Length", "0") or "0") > 0:
+                    body = self._read_json_body()
+                req_workspace = str(body.get("workspace") or "").strip() or (qs.get("workspace", [None])[0])
+                _, ws_path = registry.resolve(req_workspace)
+                role_key = path_role or str(body.get("role_key") or "") or str((qs.get("role_key") or [""])[0])
+                result = delete_role_rule(ws_path, role_key=role_key)
+                self._send_json(HTTPStatus.OK, result)
+            except ConsoleActionError as exc:
+                self._send_json(exc.status_code, {"ok": False, "error": exc.message})
+            except Exception as exc:  # pragma: no cover
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+
+        def _handle_agent_rule_put(self, agent_id: str, qs: dict[str, list[str]]) -> None:
+            try:
+                body = self._read_json_body()
+                req_workspace = str(body.get("workspace") or "").strip() or (qs.get("workspace", [None])[0])
+                _, ws_path = registry.resolve(req_workspace)
+                role_key_provided = "role_key" in body
+                raw_role = body.get("role_key") if role_key_provided else None
+                raw_content = body.get("content") if "content" in body else None
+                raw_enabled = body.get("enabled") if "enabled" in body else None
+                result = upsert_agent_rule(
+                    ws_path,
+                    agent_id=agent_id,
+                    role_key=None if raw_role is None else str(raw_role),
+                    content=None if raw_content is None else str(raw_content),
+                    enabled=None if raw_enabled is None else bool(raw_enabled),
+                    role_key_provided=role_key_provided,
+                )
+                self._send_json(HTTPStatus.OK, result)
+            except ConsoleActionError as exc:
+                self._send_json(exc.status_code, {"ok": False, "error": exc.message})
+            except Exception as exc:  # pragma: no cover
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+
+        def _handle_agent_rule_delete(self, agent_id: str, qs: dict[str, list[str]]) -> None:
+            try:
+                body: dict[str, Any] = {}
+                if int(self.headers.get("Content-Length", "0") or "0") > 0:
+                    body = self._read_json_body()
+                req_workspace = str(body.get("workspace") or "").strip() or (qs.get("workspace", [None])[0])
+                _, ws_path = registry.resolve(req_workspace)
+                result = delete_agent_rule(ws_path, agent_id=agent_id)
+                self._send_json(HTTPStatus.OK, result)
+            except ConsoleActionError as exc:
+                self._send_json(exc.status_code, {"ok": False, "error": exc.message})
+            except Exception as exc:  # pragma: no cover
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+
+        def _handle_agent_rule_push(self, agent_id: str, qs: dict[str, list[str]]) -> None:
+            try:
+                body: dict[str, Any] = {}
+                if int(self.headers.get("Content-Length", "0") or "0") > 0:
+                    body = self._read_json_body()
+                req_workspace = str(body.get("workspace") or "").strip() or (qs.get("workspace", [None])[0])
+                _, ws_path = registry.resolve(req_workspace)
+                result = push_agent_rule(
+                    ws_path,
+                    agent_id=agent_id,
+                    sender_alias=str(body.get("sender_alias") or "人类控制台"),
+                )
+                self._send_json(HTTPStatus.OK, result)
+            except ConsoleActionError as exc:
+                self._send_json(exc.status_code, {"ok": False, "error": exc.message})
+            except Exception as exc:  # pragma: no cover
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
 
         def _read_json_body(self, max_bytes: int = 65536) -> dict[str, Any]:
             try:
