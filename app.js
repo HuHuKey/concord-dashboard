@@ -4,7 +4,7 @@ import { closeActivePopover, initComposer, loadComposerCatalog, renderComposer }
 import { initGraphCanvas, initGraphCollapse, initGraphControls, initGraphSummary } from "./js/graph.js";
 import { clearMarkdownCache, initThreadSort, renderMessages, syncMessagesScroll } from "./js/messages.js";
 import { initAlertsCollapse, initSidebar, refreshTooltipAfterRender, renderAgents, renderAlerts, renderChannels } from "./js/sidebar.js";
-import { els, state, syncUrlParams, writeText } from "./js/state.js";
+import { els, state, syncUrlParams, writeFlag, writeText } from "./js/state.js";
 import { disconnectStream, fetchState, fetchWorkspaces, flushHiddenRefresh, reconnectStream, setupPolling } from "./js/stream.js";
 import { closeDrawer, initDrawer, jumpToTask, openDrawer, renderTasks } from "./js/tasks.js";
 import { initTheme } from "./js/theme.js";
@@ -29,45 +29,86 @@ function sliceSig(arr, extra = "") {
   return `${len}|${fKey}|${lKey}|${extra}`;
 }
 
+function syncTasksSubViewUI() {
+  const isActivity = state.tasksSubView === "activity";
+  document.querySelectorAll("#tasks-subview-seg button").forEach((btn) => {
+    btn.classList.toggle("active", btn.getAttribute("data-subview") === state.tasksSubView);
+  });
+  if (els.tasksBoardPane) els.tasksBoardPane.classList.toggle("hidden", isActivity);
+  if (els.tasksActivityPane) els.tasksActivityPane.classList.toggle("hidden", !isActivity);
+  if (els.tasksBoardControls) els.tasksBoardControls.classList.toggle("hidden", isActivity);
+  if (els.tasksActivityControls) els.tasksActivityControls.classList.toggle("hidden", !isActivity);
+}
+
+function switchTasksSubView(subview) {
+  const next = subview === "activity" ? "activity" : "board";
+  state.tasksSubView = next;
+  writeText("concord.tasksSubView", next);
+  syncTasksSubViewUI();
+  if (state.data) {
+    if (next === "activity" && dirtyTabs.has("timeline")) {
+      dirtyTabs.delete("timeline");
+      renderTimeline(state.data.events || []);
+    } else if (next === "board" && dirtyTabs.has("tasks")) {
+      dirtyTabs.delete("tasks");
+      renderTasks(state.data.tasks || []);
+    }
+  }
+}
+
 function renderActiveTab(d) {
   const tab = state.activeTab;
-  dirtyTabs.delete(tab);
   if (tab === "interactions") {
+    dirtyTabs.delete("interactions");
     renderMessages(d.messages || [], d.agents || []);
     requestAnimationFrame(() => syncMessagesScroll());
-  } else if (tab === "timeline") {
-    renderTimeline(d.events || []);
   } else if (tab === "tasks") {
-    renderTasks(d.tasks || []);
+    if (state.tasksSubView === "activity") {
+      dirtyTabs.delete("timeline");
+      renderTimeline(d.events || []);
+    } else {
+      dirtyTabs.delete("tasks");
+      renderTasks(d.tasks || []);
+    }
   }
 }
 
 function switchTab(name) {
   closeActivePopover();
-  state.activeTab = name;
-  if (name !== "tasks" && state.drawerOpen) closeDrawer();
+  let targetTab = name;
+  let targetSubView = null;
+  if (name === "timeline") {
+    targetTab = "tasks";
+    targetSubView = "activity";
+  }
+  state.activeTab = targetTab;
+  if (targetTab !== "tasks" && state.drawerOpen) closeDrawer();
   document.querySelectorAll(".tab").forEach((t) => {
-    const active = t.getAttribute("data-tab") === name;
+    const active = t.getAttribute("data-tab") === targetTab;
     t.classList.toggle("active", active);
     t.setAttribute("aria-selected", active ? "true" : "false");
   });
   document.querySelectorAll(".tab-panel").forEach((panel) => {
-    panel.classList.toggle("active", panel.id === `view-${name}`);
+    panel.classList.toggle("active", panel.id === `view-${targetTab}`);
   });
-  const jumpBtn = document.getElementById("open-composer-btn");
-  if (jumpBtn) jumpBtn.classList.toggle("is-active", name === "composer");
-  if (state.data && dirtyTabs.has(name)) {
+  if (targetSubView) {
+    switchTasksSubView(targetSubView);
+  } else if (targetTab === "tasks") {
+    syncTasksSubViewUI();
+  }
+  const activeDirtyKey = targetTab === "tasks" && state.tasksSubView === "activity" ? "timeline" : targetTab;
+  if (state.data && dirtyTabs.has(activeDirtyKey)) {
     renderActiveTab(state.data);
   }
-  if (name === "interactions") {
+  if (targetTab === "interactions") {
     requestAnimationFrame(() => syncMessagesScroll());
-  } else if (name === "composer") {
+  } else if (targetTab === "composer") {
     loadComposerCatalog();
     renderComposer();
   }
 }
 
-function renderKpis(d) {
+function renderHeaderMetrics(d) {
   const agents = d.agents || [];
   const liveAgents = agents.filter((a) => a.reachable || a.liveness === "live").length;
   const tasks = d.tasks || [];
@@ -76,43 +117,31 @@ function renderKpis(d) {
   const collab = d.collaboration_summary || {};
   const openPrs = Number(collab.open_prs || 0);
   const mergedPrs = Number(collab.merged_prs || 0);
-  const prKpiSub =
-    openPrs > 0 || mergedPrs > 0
-      ? `${activeTasks} 进行中 · ${openPrs} 待合并 PR · ${mergedPrs} 已合并`
-      : `${activeTasks} 进行中 · ${reviewReady} 待审查/交接`;
   const messages = d.messages || [];
   const events = d.events || [];
   const overlaps = (d.alerts?.overlaps || []).length;
 
-  const html = `
-    <button type="button" class="kpi-card" data-jump="interactions">
-      <span class="kpi-label">跨端消息交互</span>
-      <span class="kpi-value">${messages.length}</span>
-      <span class="kpi-sub">${liveAgents} / ${agents.length} 个 Agent 在线</span>
-    </button>
-    <button type="button" class="kpi-card" data-jump="timeline">
-      <span class="kpi-label">工具活动事件</span>
-      <span class="kpi-value">${events.length}</span>
-      <span class="kpi-sub">最近一次：${esc(fmtTime(events[0]?.created_at))}</span>
-    </button>
-    <button type="button" class="kpi-card" data-jump="tasks">
-      <span class="kpi-label">任务总览</span>
-      <span class="kpi-value">${tasks.length}</span>
-      <span class="kpi-sub">${prKpiSub}</span>
-    </button>
-    <button type="button" class="kpi-card ${overlaps ? "is-alerting" : ""}" data-jump="tasks">
-      <span class="kpi-label">范围重叠告警</span>
-      <span class="kpi-value"${overlaps ? "" : ' style="color:var(--ok)"'}>${overlaps}</span>
-      <span class="kpi-sub">${overlaps ? "存在同文件并发认领" : "当前无文件冲突"}</span>
-    </button>
-  `;
-
-  if (els.kpiStrip.dataset.lastHtml !== html) {
-    els.kpiStrip.dataset.lastHtml = html;
-    els.kpiStrip.innerHTML = html;
-    els.kpiStrip.querySelectorAll(".kpi-card").forEach((btn) => {
-      btn.addEventListener("click", () => switchTab(btn.getAttribute("data-jump")));
-    });
+  if (els.tasksSummaryMeta) {
+    els.tasksSummaryMeta.textContent =
+      openPrs > 0 || mergedPrs > 0
+        ? `${activeTasks} 进行中 · ${openPrs} 待合并 PR · ${mergedPrs} 已合并`
+        : `${activeTasks} 进行中 · ${reviewReady} 待审查`;
+  }
+  if (els.interactionsSummaryMeta) {
+    els.interactionsSummaryMeta.textContent = `${liveAgents} / ${agents.length} 在线`;
+  }
+  if (els.navOverlapBtn && els.navOverlapLabel) {
+    els.navOverlapBtn.classList.toggle("hidden", overlaps <= 0);
+    els.navOverlapLabel.textContent = `${overlaps} 处文件重叠`;
+  }
+  if (els.tabTasksCount && dirtyTabs.has("tasks")) {
+    els.tabTasksCount.textContent = String(tasks.length);
+  }
+  if (els.tabMessagesCount && dirtyTabs.has("interactions")) {
+    els.tabMessagesCount.textContent = String(messages.length);
+  }
+  if (els.tabEventsCount && dirtyTabs.has("timeline")) {
+    els.tabEventsCount.textContent = String(events.length);
   }
 }
 
@@ -273,7 +302,7 @@ function render(opts = {}) {
   const eventsSig = sliceSig(d.events, `${uiCtx}|${state.activityKind}|${state.activityView}|${state.timelineTaskOrder}`);
   const tasksSig = sliceSig(d.tasks, `${uiCtx}|${state.taskStatusFilter}`);
 
-  renderKpis(d);
+  renderHeaderMetrics(d);
   renderChannels(d.channels || []);
   if (agentsSig !== lastSliceSigs.agents) {
     lastSliceSigs.agents = agentsSig;
@@ -296,7 +325,8 @@ function render(opts = {}) {
     lastSliceSigs.tasks = tasksSig;
     dirtyTabs.add("tasks");
   }
-  if (dirtyTabs.has(state.activeTab)) {
+  const activeDirtyKey = state.activeTab === "tasks" && state.tasksSubView === "activity" ? "timeline" : state.activeTab;
+  if (dirtyTabs.has(activeDirtyKey)) {
     renderActiveTab(d);
   }
 }
@@ -332,9 +362,130 @@ function initGlobalEvents() {
     tab.addEventListener("click", () => switchTab(tab.getAttribute("data-tab")));
   });
 
-  const openComposerBtn = document.getElementById("open-composer-btn");
-  if (openComposerBtn) {
-    openComposerBtn.addEventListener("click", () => switchTab("composer"));
+  // 子视图切换（任务看板 / 实时活动流）
+  document.querySelectorAll("#tasks-subview-seg button").forEach((btn) => {
+    btn.addEventListener("click", () => switchTasksSubView(btn.getAttribute("data-subview")));
+  });
+  syncTasksSubViewUI();
+
+  // 吸顶导航栏滚动投影
+  if (els.stageNavBar) {
+    const updateStickyShadow = () => {
+      els.stageNavBar.classList.toggle("is-stuck", window.scrollY > 4);
+    };
+    window.addEventListener("scroll", updateStickyShadow, { passive: true });
+    updateStickyShadow();
+  }
+
+  // 视图与工具 Popover 菜单 + 提示条控制
+  const toolsWrap = document.getElementById("workspace-tools-wrap");
+  const toolsBtn = document.getElementById("workspace-tools-btn");
+  const toolsMenu = document.getElementById("workspace-tools-menu");
+
+  const syncWorkspaceSwitches = () => {
+    const swHm = document.getElementById("sw-heatmap");
+    const swTopo = document.getElementById("sw-topology");
+    const swHints = document.getElementById("sw-hints");
+    if (swHm) swHm.classList.toggle("is-on", Boolean(state.heatmapExpanded));
+    if (swTopo) swTopo.classList.toggle("is-on", !state.graphCollapsed);
+    if (swHints) swHints.classList.toggle("is-on", Boolean(state.showHints));
+    if (els.tasksHintBar) els.tasksHintBar.classList.toggle("hidden", !state.showHints);
+  };
+  syncWorkspaceSwitches();
+
+  const closeToolsMenu = () => {
+    if (!toolsMenu || toolsMenu.classList.contains("hidden")) return;
+    toolsMenu.classList.add("hidden");
+    if (toolsBtn) toolsBtn.setAttribute("aria-expanded", "false");
+  };
+
+  if (toolsBtn && toolsMenu) {
+    toolsBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = toolsMenu.classList.contains("hidden");
+      syncWorkspaceSwitches();
+      toolsMenu.classList.toggle("hidden", !willOpen);
+      toolsBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    });
+    document.addEventListener("click", (e) => {
+      if (toolsWrap && !toolsWrap.contains(e.target)) closeToolsMenu();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeToolsMenu();
+    });
+  }
+
+  const menuToggleHm = document.getElementById("menu-toggle-heatmap");
+  if (menuToggleHm) {
+    menuToggleHm.addEventListener("click", () => {
+      state.heatmapExpanded = !state.heatmapExpanded;
+      writeFlag("concord.heatmapExpanded", state.heatmapExpanded);
+      if (state.activeTab !== "tasks" || state.tasksSubView !== "board") {
+        switchTab("tasks");
+        switchTasksSubView("board");
+      }
+      if (state.data) renderTasks(state.data.tasks || []);
+      syncWorkspaceSwitches();
+    });
+  }
+
+  const menuToggleTopo = document.getElementById("menu-toggle-topology");
+  if (menuToggleTopo) {
+    menuToggleTopo.addEventListener("click", () => {
+      if (state.activeTab !== "interactions") switchTab("interactions");
+      const graphToggleBtn = document.getElementById("toggle-graph-btn");
+      if (graphToggleBtn) graphToggleBtn.click();
+      syncWorkspaceSwitches();
+    });
+  }
+
+  const menuToggleHints = document.getElementById("menu-toggle-hints");
+  if (menuToggleHints) {
+    menuToggleHints.addEventListener("click", () => {
+      state.showHints = !state.showHints;
+      writeFlag("concord.showHints", state.showHints);
+      syncWorkspaceSwitches();
+    });
+  }
+
+  const menuOpenPm = document.getElementById("menu-open-postmortem");
+  if (menuOpenPm) {
+    menuOpenPm.addEventListener("click", () => {
+      closeToolsMenu();
+      const pmBtn = document.getElementById("tasks-postmortem-btn");
+      if (pmBtn) pmBtn.click();
+    });
+  }
+
+  const toggleHintBtn = document.getElementById("toggle-tasks-hint-btn");
+  if (toggleHintBtn) {
+    toggleHintBtn.addEventListener("click", () => {
+      state.showHints = !state.showHints;
+      writeFlag("concord.showHints", state.showHints);
+      syncWorkspaceSwitches();
+    });
+  }
+
+  const closeHintBtn = document.getElementById("close-tasks-hint-btn");
+  if (closeHintBtn) {
+    closeHintBtn.addEventListener("click", () => {
+      state.showHints = false;
+      writeFlag("concord.showHints", false);
+      syncWorkspaceSwitches();
+    });
+  }
+
+  if (els.navOverlapBtn) {
+    els.navOverlapBtn.addEventListener("click", () => {
+      switchTab("tasks");
+      switchTasksSubView("board");
+      state.heatmapExpanded = true;
+      writeFlag("concord.heatmapExpanded", true);
+      if (state.data) renderTasks(state.data.tasks || []);
+      syncWorkspaceSwitches();
+      const hm = document.getElementById("file-heatmap-panel");
+      if (hm) hm.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
   }
 
   document.querySelectorAll("#activity-filters .pill").forEach((pill) => {
@@ -462,8 +613,11 @@ initComposer();
 initSearchShortcut();
 initGlobalEvents();
 
-if (window.location.hash === "#composer" || new URLSearchParams(window.location.search).get("tab") === "composer") {
+const initialTabParam = new URLSearchParams(window.location.search).get("tab");
+if (window.location.hash === "#composer" || initialTabParam === "composer") {
   switchTab("composer");
+} else if (initialTabParam === "interactions" || initialTabParam === "timeline") {
+  switchTab(initialTabParam);
 }
 
 fetchWorkspaces().finally(() => {

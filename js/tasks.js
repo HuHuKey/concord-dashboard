@@ -3,7 +3,7 @@ import { actions } from "./actions.js";
 import { renderInlineMd, renderParagraphs } from "./markdown.js";
 import { notifyConflictCoordinator, openPrActionModal, showConsoleToast } from "./console-actions.js";
 import { openPostmortemModal } from "./postmortem.js";
-import { els, matchesFilter, state } from "./state.js";
+import { els, matchesFilter, state, writeFlag } from "./state.js";
 import {
   agentIconHtml,
   agentShortName,
@@ -588,6 +588,21 @@ export function renderTaskDetail(task) {
 }
 
 
+function splitFilePath(fullPath) {
+  const raw = String(fullPath || "");
+  const idx = raw.lastIndexOf("/");
+  if (idx < 0) return { basename: raw, dirname: "" };
+  return {
+    basename: raw.slice(idx + 1) || raw,
+    dirname: raw.slice(0, idx),
+  };
+}
+
+function syncHeatmapSwitchUI() {
+  const sw = document.getElementById("sw-heatmap");
+  if (sw) sw.classList.toggle("is-on", Boolean(state.heatmapExpanded));
+}
+
 function renderFileHeatmap(heatmap) {
   const host = document.getElementById("file-heatmap-panel");
   if (!host) return;
@@ -600,25 +615,41 @@ function renderFileHeatmap(heatmap) {
   }
   host.classList.remove("hidden");
   const conflictCount = Number(heatmap?.conflict_count || 0);
+  const expanded = Boolean(state.heatmapExpanded);
+  host.classList.toggle("is-expanded", expanded);
+  host.classList.toggle("has-conflicts", conflictCount > 0);
   const topFiles = files.slice(0, 8);
   const maxHeat = Math.max(...topFiles.map((f) => Number(f.heat_score || 1)), 1);
 
   const nextHtml = `
-    <div class="heatmap-head">
+    <div class="heatmap-head" role="button" tabindex="0" data-hm-toggle="1" aria-expanded="${expanded ? "true" : "false"}">
       <div class="heatmap-title-wrap">
+        <span class="heatmap-head-icon${conflictCount > 0 ? " is-hot" : ""}" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M7.13 2.5a1 1 0 0 1 1.74 0l5.2 9A1 1 0 0 1 13.2 13H2.8a1 1 0 0 1-.87-1.5l5.2-9Z"></path>
+            <path d="M8 6v3"></path>
+            <circle cx="8" cy="11" r="0.6" fill="currentColor" stroke="none"></circle>
+          </svg>
+        </span>
         <span class="heatmap-title">文件冲突热力图</span>
         <span class="heatmap-count ${conflictCount > 0 ? "is-hot" : ""}">
           ${conflictCount > 0 ? `${conflictCount} 个高风险重叠文件` : `${files.length} 个活跃改动文件`}
         </span>
       </div>
-      <span class="hint">并行 Worker 触碰同一核心文件时高亮预警，支持一键提醒主控 Agent</span>
+      <div class="heatmap-head-right">
+        <span class="heatmap-toggle-label">${expanded ? "收起" : "展开"}</span>
+        <svg class="heatmap-chevron${expanded ? " is-open" : ""}" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 6l4 4 4-4"></path>
+        </svg>
+      </div>
     </div>
-    <div class="heatmap-list">
+    <div class="heatmap-list${expanded ? "" : " hidden"}">
       ${topFiles
         .map((f) => {
           const sev = f.severity || "normal";
           const pct = Math.min(100, Math.max(18, Math.round(((f.heat_score || 1) / maxHeat) * 100)));
           const sevLabel = sev === "critical" ? "高冲突" : sev === "warning" ? "并行预警" : "独占";
+          const { basename, dirname } = splitFilePath(f.file);
           const taskChips = (f.tasks || [])
             .map(
               (tk) =>
@@ -636,7 +667,10 @@ function renderFileHeatmap(heatmap) {
             <div class="heatmap-row is-sev-${esc(sev)}">
               <div class="heatmap-file-col">
                 <span class="heatmap-sev-badge is-sev-${esc(sev)}">${esc(sevLabel)}</span>
-                <code class="heatmap-file-path" title="${esc(f.file)}">${esc(f.file)}</code>
+                <div class="heatmap-file-text" title="${esc(f.file)}">
+                  <code class="heatmap-file-name">${esc(basename)}</code>
+                  ${dirname ? `<code class="heatmap-file-dir">${esc(dirname)}</code>` : ""}
+                </div>
                 <div class="heatmap-bar-track" title="热度评分 ${esc(f.heat_score)}">
                   <div class="heatmap-bar-fill is-sev-${esc(sev)}" style="width:${pct}%"></div>
                 </div>
@@ -651,7 +685,10 @@ function renderFileHeatmap(heatmap) {
                          data-hm-file="${esc(f.file)}"
                          data-hm-tasks="${esc(taskIdsCsv)}"
                          data-hm-prs="${esc(prRefsCsv)}"
-                         data-hm-coord="${esc(f.coordinator_agent_id || "")}">⚡ 提醒主控</button>`
+                         data-hm-coord="${esc(f.coordinator_agent_id || "")}">
+                         <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5.5a4 4 0 0 0-8 0c0 4-1.5 5.5-1.5 5.5h11S12 9.5 12 5.5Z"></path><path d="M9.15 13.5a1.35 1.35 0 0 1-2.3 0"></path></svg>
+                         <span>提醒主控</span>
+                       </button>`
                     : ""
                 }
               </div>
@@ -666,9 +703,27 @@ function renderFileHeatmap(heatmap) {
     host.dataset.lastHtml = nextHtml;
     host.innerHTML = nextHtml;
   }
+  syncHeatmapSwitchUI();
+
   if (!host.dataset.hmBound) {
     host.dataset.hmBound = "1";
+    const toggleHeatmap = () => {
+      state.heatmapExpanded = !state.heatmapExpanded;
+      writeFlag("concord.heatmapExpanded", state.heatmapExpanded);
+      renderFileHeatmap(state.data?.file_heatmap || null);
+    };
+    host.addEventListener("keydown", (e) => {
+      if ((e.key === "Enter" || e.key === " ") && e.target.closest("[data-hm-toggle]")) {
+        e.preventDefault();
+        toggleHeatmap();
+      }
+    });
     host.addEventListener("click", async (e) => {
+      const toggleHead = e.target.closest("[data-hm-toggle]");
+      if (toggleHead) {
+        toggleHeatmap();
+        return;
+      }
       const jumpBtn = e.target.closest("[data-hm-jump]");
       if (jumpBtn) {
         const tid = jumpBtn.getAttribute("data-hm-jump");

@@ -86,7 +86,10 @@ export const state = {
   selectedAgent: null,
   selectedPair: null,
   selectedTaskId: null,
-  activeTab: "interactions",
+  activeTab: "tasks",
+  tasksSubView: readText("concord.tasksSubView", "board"),
+  heatmapExpanded: readFlag("concord.heatmapExpanded"),
+  showHints: readFlag("concord.showHints"),
   activityKind: "all",
   activityView: readText("concord.activityView", "time"),
   timelineTaskOrder: readText("concord.timelineTaskOrder", "desc"),
@@ -151,6 +154,16 @@ export const els = {
   detailTitle: document.getElementById("detail-title"),
   detailSubtitle: document.getElementById("detail-subtitle"),
   taskDetail: document.getElementById("task-detail"),
+  stageNavBar: document.getElementById("stage-nav-bar"),
+  tasksSummaryMeta: document.getElementById("tasks-summary-meta"),
+  interactionsSummaryMeta: document.getElementById("interactions-summary-meta"),
+  navOverlapBtn: document.getElementById("nav-overlap-btn"),
+  navOverlapLabel: document.getElementById("nav-overlap-label"),
+  tasksBoardPane: document.getElementById("tasks-board-pane"),
+  tasksActivityPane: document.getElementById("tasks-activity-pane"),
+  tasksBoardControls: document.getElementById("tasks-board-controls"),
+  tasksActivityControls: document.getElementById("tasks-activity-controls"),
+  tasksHintBar: document.getElementById("tasks-hint-bar"),
 };
 
 export const GROUP_CHEVRON_SVG =
