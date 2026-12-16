@@ -21,6 +21,7 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/composer.css">
   <link rel="stylesheet" href="/collaboration.css">
+  <link rel="stylesheet" href="/rules.css">
 </head>
 <body>
   <header class="topbar">
@@ -500,6 +501,21 @@
       </div>
     </div>
     <div id="task-detail" class="task-detail"></div>
+  </aside>
+
+  <div id="agent-rules-backdrop" class="drawer-backdrop" aria-hidden="true"></div>
+  <aside class="panel detail-panel rules-drawer" id="agent-rules-drawer" aria-hidden="true" aria-label="工位专属规则">
+    <div class="panel-head">
+      <h2 id="agent-rules-title">专属规则</h2>
+      <span class="mono hint" id="agent-rules-subtitle">请选择工位</span>
+      <div class="drawer-head-actions">
+        <button id="agent-rules-close" class="btn btn-sm btn-ghost" type="button" aria-label="关闭专属规则">
+          <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"></path></svg>
+          <span>关闭</span>
+        </button>
+      </div>
+    </div>
+    <div id="agent-rules-body" class="task-detail rules-drawer-body"></div>
   </aside>
 
   <script type="module" src="/app.js"></script>
