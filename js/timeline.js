@@ -285,11 +285,31 @@ const TASK_DETAIL_ICON_SVG =
   '<rect x="2" y="2.5" width="12" height="11" rx="2"/>' +
   '<path d="M10 2.5v11"/><path d="M4.5 6h3"/><path d="M4.5 9h3"/></svg>';
 
+function eventMatchesSelectedAgent(ev, taskById) {
+  const selected = state.selectedAgent;
+  if (!selected) return true;
+  if (ev.agent_id === selected || ev.actor_agent_id === selected) return true;
+  if (ev.detail && String(ev.detail).includes(selected)) return true;
+  if (ev.task_id) {
+    const t = taskById.get(ev.task_id);
+    if (t) {
+      const owners = [t.agent_id, t.assigned_agent_id, t.owner].filter(Boolean);
+      const collabIds = (t.collaborators || []).map((c) => c.agent_id).filter(Boolean);
+      const prAuthors = (t.contributions || []).map((p) => p.author_agent_id).filter(Boolean);
+      if (owners.includes(selected) || collabIds.includes(selected) || prAuthors.includes(selected)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function renderTimeline(events) {
   bindTimelineEvents();
   const taskById = new Map((state.data?.tasks || []).map((t) => [t.task_id, t]));
   const filtered = events.filter((ev) => {
     if (state.activityKind !== "all" && classifyEvent(ev) !== state.activityKind) return false;
+    if (!eventMatchesSelectedAgent(ev, taskById)) return false;
     if (matchesFilter(ev)) return true;
     if (state.activityView === "task" && ev.task_id) {
       const t = taskById.get(ev.task_id);
