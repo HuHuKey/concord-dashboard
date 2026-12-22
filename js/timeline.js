@@ -1,6 +1,7 @@
 // Activity timeline stream: chronological date view, task-grouped lifecycle view, and overlap inspection.
 import { actions } from "./actions.js";
-import { GROUP_CHEVRON_SVG, els, matchesFilter, state, writeJson, writeText } from "./state.js";
+import { GROUP_CHEVRON_SVG, els, matchesFilter, setHtmlIfChanged, state, writeJson, writeText } from "./state.js";
+import { ensureTaskPaginationStyles } from "./task-pagination.js";
 import { collaboratorStackHtml, statusPillHtml } from "./tasks.js";
 import {
   agentIconHtml,
@@ -180,6 +181,13 @@ function bindTimelineEvents() {
   els.timelineList.dataset.timelineBound = "1";
 
   els.timelineList.addEventListener("click", (e) => {
+    const moreBtn = e.target.closest("[data-timeline-more]");
+    if (moreBtn) {
+      const step = Number(moreBtn.getAttribute("data-timeline-more") || "80");
+      state.timelineVisibleLimit = (Number(state.timelineVisibleLimit) || 80) + (Number.isFinite(step) ? step : 80);
+      renderTimeline(state.data?.events || []);
+      return;
+    }
     const jumpBtn = e.target.closest("[data-jump-task]");
     if (jumpBtn) {
       actions.jumpToTask(jumpBtn.getAttribute("data-jump-task"));
@@ -293,10 +301,13 @@ function eventMatchesSelectedAgent(ev, taskById) {
   if (ev.task_id) {
     const t = taskById.get(ev.task_id);
     if (t) {
-      const owners = [t.agent_id, t.assigned_agent_id, t.owner].filter(Boolean);
-      const collabIds = (t.collaborators || []).map((c) => c.agent_id).filter(Boolean);
-      const prAuthors = (t.contributions || []).map((p) => p.author_agent_id).filter(Boolean);
-      if (owners.includes(selected) || collabIds.includes(selected) || prAuthors.includes(selected)) {
+      if (
+        t.agent_id === selected ||
+        t.assigned_agent_id === selected ||
+        t.owner === selected ||
+        (Array.isArray(t.collaborators) && t.collaborators.some((c) => c && c.agent_id === selected)) ||
+        (Array.isArray(t.contributions) && t.contributions.some((p) => p && p.author_agent_id === selected))
+      ) {
         return true;
       }
     }
@@ -304,8 +315,29 @@ function eventMatchesSelectedAgent(ev, taskById) {
   return false;
 }
 
+const TIMELINE_INITIAL_LIMIT = 80;
+const TIMELINE_LOAD_STEP = 80;
+
+function timelineFilterSignature() {
+  return [
+    state.selectedWorkspace || "",
+    state.selectedChannel || "",
+    state.selectedAgent || "",
+    state.activityKind || "all",
+    state.activityView || "time",
+    state.timelineTaskOrder || "desc",
+    String(state.filterText || "").trim(),
+  ].join("\0");
+}
+
 export function renderTimeline(events) {
+  ensureTaskPaginationStyles();
   bindTimelineEvents();
+  const tlSig = timelineFilterSignature();
+  if (state.timelineFilterSig !== tlSig) {
+    state.timelineFilterSig = tlSig;
+    state.timelineVisibleLimit = TIMELINE_INITIAL_LIMIT;
+  }
   const taskById = new Map((state.data?.tasks || []).map((t) => [t.task_id, t]));
   const filtered = events.filter((ev) => {
     if (state.activityKind !== "all" && classifyEvent(ev) !== state.activityKind) return false;
@@ -322,18 +354,19 @@ export function renderTimeline(events) {
   if (!filtered.length) {
     syncTimelineControlState([]);
     const emptyHtml = '<div class="empty">暂无符合条件的活动事件</div>';
-    if (els.timelineList.dataset.lastHtml !== emptyHtml) {
-      els.timelineList.dataset.lastHtml = emptyHtml;
-      els.timelineList.innerHTML = emptyHtml;
-    }
+    setHtmlIfChanged(els.timelineList, emptyHtml);
     return;
   }
+
+  const limit = Math.max(TIMELINE_INITIAL_LIMIT, Number(state.timelineVisibleLimit) || TIMELINE_INITIAL_LIMIT);
+  const visibleEvents = filtered.length > limit ? filtered.slice(0, limit) : filtered;
+  const remainingCount = filtered.length - visibleEvents.length;
 
   const actorMap = taskAgentMap();
   let nextHtml = "";
 
   if (state.activityView === "task") {
-    const groups = buildTaskTimelineGroups(events, filtered);
+    const groups = buildTaskTimelineGroups(events, visibleEvents);
     const visibleKeys = groups.map((g) => g.key);
     syncTimelineControlState(visibleKeys);
 
@@ -425,7 +458,7 @@ export function renderTimeline(events) {
     syncTimelineControlState([]);
     const groups = [];
     let current = null;
-    for (const ev of filtered) {
+    for (const ev of visibleEvents) {
       const dk = localDayKey(ev.created_at) || "unknown";
       if (!current || current.key !== dk) {
         current = { key: dk, label: fmtDayLabel(ev.created_at) || "未知日期", items: [] };
@@ -453,10 +486,22 @@ export function renderTimeline(events) {
       .join("");
   }
 
-  if (els.timelineList.dataset.lastHtml !== nextHtml) {
-    els.timelineList.dataset.lastHtml = nextHtml;
-    els.timelineList.innerHTML = nextHtml;
+  if (remainingCount > 0) {
+    const nextBatch = Math.min(TIMELINE_LOAD_STEP, remainingCount);
+    nextHtml +=
+      '<div class="timeline-load-more-wrap">' +
+      '<button type="button" class="timeline-load-more-btn" data-timeline-more="' +
+      TIMELINE_LOAD_STEP +
+      '">加载更早的 ' +
+      nextBatch +
+      " 条事件（已显示 " +
+      visibleEvents.length +
+      " / " +
+      filtered.length +
+      "）</button></div>";
   }
+
+  setHtmlIfChanged(els.timelineList, nextHtml);
 }
 
 export function initTimelineControls() {

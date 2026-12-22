@@ -115,6 +115,14 @@ export const state = {
   graphFitKey: "",
   offlineExpanded: false,
   taskStatusFilter: "all",
+  taskPage: 1,
+  taskPageSize: (() => {
+    const n = Number(readText("concord.taskPageSize", "25"));
+    return [20, 25, 50, 100].includes(n) ? n : 25;
+  })(),
+  taskPageFilterSig: "",
+  timelineVisibleLimit: 80,
+  timelineFilterSig: "",
   drawerOpen: false,
   expandedOverlaps: new Set(),
   expandedUpdates: new Set(),
@@ -202,4 +210,16 @@ export function matchesFilter(obj) {
   const q = state.filterText.trim().toLowerCase();
   if (!q) return true;
   return searchableText(obj).includes(q);
+}
+
+// Use an in-memory WeakMap instead of el.dataset.lastHtml to avoid serializing
+// large HTML payloads into DOM attributes on every render/SSE refresh.
+const lastHtmlMap = new WeakMap();
+
+export function setHtmlIfChanged(el, html) {
+  if (!el) return false;
+  if (lastHtmlMap.get(el) === html) return false;
+  lastHtmlMap.set(el, html);
+  el.innerHTML = html;
+  return true;
 }
