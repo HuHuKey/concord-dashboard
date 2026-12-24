@@ -3,7 +3,13 @@ import { actions } from "./actions.js";
 import { renderInlineMd, renderParagraphs } from "./markdown.js";
 import { notifyConflictCoordinator, openPrActionModal, showConsoleToast } from "./console-actions.js";
 import { openPostmortemModal } from "./postmortem.js";
-import { els, matchesFilter, state, writeFlag } from "./state.js";
+import { els, matchesFilter, setHtmlIfChanged, state, writeFlag, writeText } from "./state.js";
+import {
+  TASK_PAGE_SIZES,
+  ensureTaskPaginationStyles,
+  renderTaskPagination,
+  taskFilterSignature,
+} from "./task-pagination.js";
 import {
   agentIconHtml,
   agentShortName,
@@ -267,17 +273,20 @@ export function collaboratorStackHtml(task) {
 // 任务是否在当前 Agent / 关键词筛选下可见
 export function taskVisibleUnderFilters(task) {
   if (!task) return false;
-  if (state.selectedAgent) {
-    const owners = [task.agent_id, task.assigned_agent_id, task.owner].filter(Boolean);
-    const collabIds = (task.collaborators || []).map((c) => c.agent_id).filter(Boolean);
-    const prAuthors = (task.contributions || []).map((p) => p.author_agent_id).filter(Boolean);
-    if (
-      !owners.includes(state.selectedAgent) &&
-      !collabIds.includes(state.selectedAgent) &&
-      !prAuthors.includes(state.selectedAgent)
-    ) {
-      return false;
-    }
+  const sel = state.selectedAgent;
+  if (sel) {
+    const matchOwner =
+      task.agent_id === sel || task.assigned_agent_id === sel || task.owner === sel;
+    const matchCollab =
+      !matchOwner &&
+      Array.isArray(task.collaborators) &&
+      task.collaborators.some((c) => c && c.agent_id === sel);
+    const matchPr =
+      !matchOwner &&
+      !matchCollab &&
+      Array.isArray(task.contributions) &&
+      task.contributions.some((p) => p && p.author_agent_id === sel);
+    if (!matchOwner && !matchCollab && !matchPr) return false;
   }
   return matchesFilter(task);
 }
@@ -297,9 +306,7 @@ function renderTaskStatusPills(base) {
       ' aria-pressed="' + (on ? "true" : "false") + '">' + label + " (" + counts[key] + ")</button>"
     );
   }).join("");
-  if (host.dataset.lastHtml !== nextPillsHtml) {
-    host.dataset.lastHtml = nextPillsHtml;
-    host.innerHTML = nextPillsHtml;
+  if (setHtmlIfChanged(host, nextPillsHtml)) {
     host.querySelectorAll("[data-task-status]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.taskStatusFilter = btn.getAttribute("data-task-status") || "all";
@@ -520,10 +527,7 @@ export function renderTaskDetail(task) {
     els.detailTitle.textContent = "Task Context";
     els.detailSubtitle.textContent = "请选择任务";
     const emptyHtml = '<div class="empty">点击任务以查看协作者、PR 提案评审、声明文件与交接记录。</div>';
-    if (els.taskDetail.dataset.lastHtml !== emptyHtml) {
-      els.taskDetail.dataset.lastHtml = emptyHtml;
-      els.taskDetail.innerHTML = emptyHtml;
-    }
+    setHtmlIfChanged(els.taskDetail, emptyHtml);
     return;
   }
 
@@ -581,10 +585,7 @@ export function renderTaskDetail(task) {
     <div><div class="kv-label">Handoffs / 交接记录</div>${handoffsHtml}</div>
     ${renderUpdatesSection(task)}
   `;
-  if (els.taskDetail.dataset.lastHtml !== nextHtml) {
-    els.taskDetail.dataset.lastHtml = nextHtml;
-    els.taskDetail.innerHTML = nextHtml;
-  }
+  setHtmlIfChanged(els.taskDetail, nextHtml);
 }
 
 
@@ -609,8 +610,7 @@ function renderFileHeatmap(heatmap) {
   const files = heatmap?.files || [];
   if (!files.length) {
     host.classList.add("hidden");
-    host.dataset.lastHtml = "";
-    host.innerHTML = "";
+    setHtmlIfChanged(host, "");
     return;
   }
   host.classList.remove("hidden");
@@ -644,7 +644,7 @@ function renderFileHeatmap(heatmap) {
       </div>
     </div>
     <div class="heatmap-list${expanded ? "" : " hidden"}">
-      ${topFiles
+      ${(expanded ? topFiles : [])
         .map((f) => {
           const sev = f.severity || "normal";
           const pct = Math.min(100, Math.max(18, Math.round(((f.heat_score || 1) / maxHeat) * 100)));
@@ -699,10 +699,7 @@ function renderFileHeatmap(heatmap) {
     </div>
   `;
 
-  if (host.dataset.lastHtml !== nextHtml) {
-    host.dataset.lastHtml = nextHtml;
-    host.innerHTML = nextHtml;
-  }
+  setHtmlIfChanged(host, nextHtml);
   syncHeatmapSwitchUI();
 
   if (!host.dataset.hmBound) {
@@ -754,7 +751,62 @@ function renderFileHeatmap(heatmap) {
   }
 }
 
+function bindTasksTableEvents() {
+  const host = els.tasksTableWrap;
+  if (!host || host.dataset.tasksTableBound === "1") return;
+  host.dataset.tasksTableBound = "1";
+
+  const selectRow = (row) => {
+    const taskId = row?.getAttribute("data-task");
+    if (!taskId) return;
+    state.selectedTaskId = taskId;
+    openDrawer();
+    renderTasks(state.data?.tasks || []);
+  };
+
+  host.addEventListener("click", (e) => {
+    const pageBtn = e.target.closest("[data-task-page]");
+    if (pageBtn) {
+      if (pageBtn.disabled) return;
+      const nextPage = Number(pageBtn.getAttribute("data-task-page") || "1");
+      if (Number.isFinite(nextPage) && nextPage >= 1 && nextPage !== state.taskPage) {
+        state.taskPage = nextPage;
+        renderTasks(state.data?.tasks || []);
+        if (typeof host.scrollIntoView === "function") {
+          host.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+      }
+      return;
+    }
+
+    const sizeBtn = e.target.closest("[data-task-page-size]");
+    if (sizeBtn) {
+      const nextSize = Number(sizeBtn.getAttribute("data-task-page-size") || "25");
+      if (TASK_PAGE_SIZES.includes(nextSize) && nextSize !== state.taskPageSize) {
+        state.taskPageSize = nextSize;
+        state.taskPage = 1;
+        writeText("concord.taskPageSize", String(nextSize));
+        renderTasks(state.data?.tasks || []);
+      }
+      return;
+    }
+
+    const row = e.target.closest(".task-row[data-task]");
+    if (row) selectRow(row);
+  });
+
+  host.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const row = e.target.closest(".task-row[data-task]");
+    if (!row) return;
+    e.preventDefault();
+    selectRow(row);
+  });
+}
+
 export function renderTasks(tasks) {
+  ensureTaskPaginationStyles();
+  bindTasksTableEvents();
   renderFileHeatmap(state.data?.file_heatmap || null);
   const base = tasks.filter(taskVisibleUnderFilters);
   renderTaskStatusPills(base);
@@ -766,19 +818,31 @@ export function renderTasks(tasks) {
 
   els.tabTasksCount.textContent = String(filtered.length);
 
+  const filterSig = taskFilterSignature();
+  if (state.taskPageFilterSig !== filterSig) {
+    state.taskPageFilterSig = filterSig;
+    state.taskPage = 1;
+  }
+
   if (!filtered.length) {
     const emptyTasksHtml = '<div class="empty">当前没有符合条件的任务</div>';
-    if (els.tasksTableWrap.dataset.lastHtml !== emptyTasksHtml) {
-      els.tasksTableWrap.dataset.lastHtml = emptyTasksHtml;
-      els.tasksTableWrap.innerHTML = emptyTasksHtml;
+    setHtmlIfChanged(els.tasksTableWrap, emptyTasksHtml);
+    if (state.drawerOpen) {
+      renderTaskDetail(tasks.find((t) => t.task_id === state.selectedTaskId) || null);
     }
-    if (!state.drawerOpen) renderTaskDetail(null);
-    else renderTaskDetail(tasks.find((t) => t.task_id === state.selectedTaskId) || null);
     return;
   }
 
+  const pageSize = TASK_PAGE_SIZES.includes(state.taskPageSize) ? state.taskPageSize : 25;
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const currentPage = Math.min(Math.max(1, Number(state.taskPage) || 1), totalPages);
+  state.taskPage = currentPage;
+
+  const startIdx = (currentPage - 1) * pageSize;
+  const pageItems = filtered.slice(startIdx, startIdx + pageSize);
+
   if (!state.drawerOpen && (!state.selectedTaskId || !filtered.some((t) => t.task_id === state.selectedTaskId))) {
-    state.selectedTaskId = filtered[0].task_id;
+    state.selectedTaskId = pageItems[0]?.task_id || filtered[0].task_id;
   }
 
   const nextTasksHtml = `
@@ -792,7 +856,7 @@ export function renderTasks(tasks) {
         </tr>
       </thead>
       <tbody>
-        ${filtered
+        ${pageItems
           .map((t) => {
             const sel = state.drawerOpen && t.task_id === state.selectedTaskId ? "selected" : "";
             const owner = t.assigned_agent_id || t.agent_id || "—";
@@ -829,33 +893,18 @@ export function renderTasks(tasks) {
           .join("")}
       </tbody>
     </table>
+    ${renderTaskPagination(filtered.length, currentPage, pageSize, totalPages)}
   `;
 
-  if (els.tasksTableWrap.dataset.lastHtml !== nextTasksHtml) {
-    els.tasksTableWrap.dataset.lastHtml = nextTasksHtml;
-    els.tasksTableWrap.innerHTML = nextTasksHtml;
+  setHtmlIfChanged(els.tasksTableWrap, nextTasksHtml);
 
-    els.tasksTableWrap.querySelectorAll(".task-row").forEach((row) => {
-      const select = () => {
-        state.selectedTaskId = row.getAttribute("data-task");
-        openDrawer();
-        renderTasks(tasks);
-      };
-      row.addEventListener("click", select);
-      row.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          select();
-        }
-      });
-    });
+  if (state.drawerOpen) {
+    const selectedTask =
+      tasks.find((t) => t.task_id === state.selectedTaskId) ||
+      filtered.find((t) => t.task_id === state.selectedTaskId) ||
+      null;
+    renderTaskDetail(selectedTask);
   }
-
-  const selectedTask =
-    tasks.find((t) => t.task_id === state.selectedTaskId) ||
-    filtered.find((t) => t.task_id === state.selectedTaskId) ||
-    null;
-  renderTaskDetail(selectedTask);
 }
 
 // 窄屏抽屉是全屏的，锁住背景滚动防止滚动穿透
@@ -951,6 +1000,7 @@ export function initDrawer() {
   if (closeBtn) closeBtn.addEventListener("click", closeDrawer);
   if (backdrop) backdrop.addEventListener("click", closeDrawer);
   bindTaskDetailEvents();
+  bindTasksTableEvents();
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && state.drawerOpen) closeDrawer();
   });
@@ -978,6 +1028,19 @@ export function jumpToTask(taskId) {
   const tasks = state.data?.tasks || [];
   const target = tasks.find((t) => t.task_id === taskId) || null;
   state.selectedTaskId = taskId;
+  if (target) {
+    const base = tasks.filter(taskVisibleUnderFilters);
+    const filtered =
+      state.taskStatusFilter === "all"
+        ? base
+        : base.filter((t) => taskStatusMeta(t.status).group === state.taskStatusFilter);
+    const idx = filtered.findIndex((t) => t.task_id === taskId);
+    if (idx >= 0) {
+      const pageSize = TASK_PAGE_SIZES.includes(state.taskPageSize) ? state.taskPageSize : 25;
+      state.taskPage = Math.floor(idx / pageSize) + 1;
+      state.taskPageFilterSig = taskFilterSignature();
+    }
+  }
   renderTaskDetail(target);
   openDrawer();
   if (state.activeTab === "tasks" && state.data) {
